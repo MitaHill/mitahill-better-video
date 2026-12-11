@@ -1,16 +1,21 @@
 from app.src.Api.services.admin.transcription_config import get_elevenlabs_api_key
 
+from app.src.Config import settings as config
+
 from .scribe_engine import ScribeEngine
-from .whisper_engine import ENGINE as WHISPER_ENGINE
 
 
 class TranscriptionEngine:
     def __init__(self, whisper_engine=None, scribe_engine=None):
-        self.whisper = whisper_engine or WHISPER_ENGINE
+        self.whisper = whisper_engine
+        if self.whisper is None and not config.TRANSCRIPTION_LITE:
+            from .whisper_engine import ENGINE as WHISPER_ENGINE
+
+            self.whisper = WHISPER_ENGINE
         self.scribe = scribe_engine or ScribeEngine()
 
     def transcribe(self, media_path, *, options, progress_callback=None):
-        backend = str(options.get("transcription_backend") or "whisper").strip().lower()
+        backend = str(options.get("transcription_backend") or config.DEFAULT_TRANSCRIPTION_BACKEND).strip().lower()
         if backend == "elevenlabs":
             # 密钥始终在任务进程内读取，不进入任务参数
             return self.scribe.transcribe(
@@ -20,7 +25,7 @@ class TranscriptionEngine:
                 max_line_chars=options.get("max_line_chars", 42),
                 progress_callback=progress_callback,
             )
-        if backend != "whisper":
+        if backend != "whisper" or config.TRANSCRIPTION_LITE:
             raise RuntimeError(f"不支持的转录引擎: {backend}")
 
         def on_whisper_progress(done, total):
@@ -49,7 +54,8 @@ class TranscriptionEngine:
         )
 
     def finalize_task(self):
-        self.whisper.finalize_task()
+        if self.whisper is not None:
+            self.whisper.finalize_task()
         self.scribe.finalize_task()
 
 

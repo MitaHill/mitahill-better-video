@@ -9,13 +9,14 @@
           <option value="light">浅色</option>
         </select>
       </div>
-      <h1 class="app-title">更好的视频</h1>
+      <h1 class="app-title">{{ TRANSCRIPTION_LITE ? "BetterVideo 转录精简版" : "更好的视频" }}</h1>
     </div>
     <TopCategoryTabs :active-category="activeCategory" :tabs="CATEGORY_TABS" @switch="onSwitchCategory" />
   </div>
 </template>
 
 <script setup>
+import { TRANSCRIPTION_LITE } from "../../constants/edition";
 import TopCategoryTabs from "../navigation/TopCategoryTabs.vue";
 import { CATEGORY_TABS } from "../../constants/workbench";
 

@@ -5,6 +5,7 @@ import traceback
 from datetime import datetime, timezone
 from pathlib import Path
 
+from app.src.Config import settings as config
 from app.src.Database import core as db
 from app.src.Notifications.events import send_event
 
@@ -186,13 +187,14 @@ def _process_single_media(task_id, media_item, options, run_dir, index, total, t
             max_line_chars=options.get("max_line_chars", 42),
         )
         text_outputs.append(original_subtitle)
-        text_outputs.append(
-            write_text_file(
-                text_dir / "original.txt",
-                source_segments,
-                prepend_timestamps=False,
+        if not config.TRANSCRIPTION_LITE:
+            text_outputs.append(
+                write_text_file(
+                    text_dir / "original.txt",
+                    source_segments,
+                    prepend_timestamps=False,
+                )
             )
-        )
         translated_segments = None
         translated_subtitle = None
         bilingual_subtitle = None
@@ -236,13 +238,14 @@ def _process_single_media(task_id, media_item, options, run_dir, index, total, t
                 max_line_chars=options.get("max_line_chars", 42),
             )
             text_outputs.append(translated_subtitle)
-            text_outputs.append(
-                write_text_file(
-                    text_dir / "translated.txt",
-                    translated_segments,
-                    prepend_timestamps=False,
+            if not config.TRANSCRIPTION_LITE:
+                text_outputs.append(
+                    write_text_file(
+                        text_dir / "translated.txt",
+                        translated_segments,
+                        prepend_timestamps=False,
+                    )
                 )
-            )
             # 双语字幕始终基于“原文段落 + 已翻译段落”重新配对生成，
             # 不复用单语写出的字幕文本，避免中间格式化差异把双语行宽搞乱。
             bilingual_segments = build_bilingual_segments(source_segments, translated_segments)
@@ -278,26 +281,27 @@ def _process_single_media(task_id, media_item, options, run_dir, index, total, t
                 )
             )
 
-        text_outputs.append(
-            write_json_file(
-                output_root / "meta.json",
-                {
-                    "task_id": task_id,
-                    "source_file": media_item,
-                    "runtime_mode": "scheduler",
-                    "transcription_backend": options.get("transcription_backend", "whisper"),
-                    "whisper_model": options.get("whisper_model", "large-v3"),
-                    "transcription_model": (
-                        "scribe_v2"
-                        if options.get("transcription_backend") == "elevenlabs"
-                        else options.get("whisper_model", "large-v3")
-                    ),
-                    "translate_to": options.get("translate_to", ""),
-                    "subtitle_format": options.get("subtitle_format", "srt"),
-                    "transcribe_mode": options.get("transcribe_mode", "subtitle_zip"),
-                },
+        if not config.TRANSCRIPTION_LITE:
+            text_outputs.append(
+                write_json_file(
+                    output_root / "meta.json",
+                    {
+                        "task_id": task_id,
+                        "source_file": media_item,
+                        "runtime_mode": "scheduler",
+                        "transcription_backend": options.get("transcription_backend", "whisper"),
+                        "whisper_model": options.get("whisper_model", "large-v3"),
+                        "transcription_model": (
+                            "scribe_v2"
+                            if options.get("transcription_backend") == "elevenlabs"
+                            else options.get("whisper_model", "large-v3")
+                        ),
+                        "translate_to": options.get("translate_to", ""),
+                        "subtitle_format": options.get("subtitle_format", "srt"),
+                        "transcribe_mode": options.get("transcribe_mode", "subtitle_zip"),
+                    },
+                )
             )
-        )
 
         return {
             "subtitle_outputs": text_outputs,

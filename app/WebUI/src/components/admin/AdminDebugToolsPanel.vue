@@ -3,7 +3,7 @@
     <h2>测试</h2>
 
     <div class="inline-grid two" style="margin-top: 10px;">
-      <div class="param-section">
+      <div v-if="!TRANSCRIPTION_LITE" class="param-section">
         <div class="param-title">转录模型</div>
         <p class="notice" style="margin-bottom: 10px;">步骤：目标解析 -> 必要文件检查 -> GPU 热身识别 5 秒静音音频</p>
         <div class="field compact" style="margin-bottom: 10px;">
@@ -175,6 +175,7 @@
 </template>
 
 <script setup>
+import { TRANSCRIPTION_LITE } from "../../constants/edition";
 import { computed, ref, watch } from "vue";
 
 const props = defineProps({

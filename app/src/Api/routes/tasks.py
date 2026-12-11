@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 
 from flask import Blueprint, current_app, jsonify, request, send_file, url_for
+from app.src.Config import settings as config
 from app.src.Database import core as db
 from app.src.Database import gpu_metrics as db_gpu
 from app.src.Utils.preview_cache import get_preview as get_cached_preview
@@ -41,6 +42,8 @@ def _normalize_utc_timestamp(value):
 
 @bp.post("/api/tasks")
 def create_task():
+    if config.TRANSCRIPTION_LITE:
+        return jsonify({"error": "api endpoint not found"}), 404
     if "file" not in request.files:
         return jsonify({"error": "file is required"}), 400
     upload = request.files["file"]
@@ -63,6 +66,8 @@ def create_task():
 
 @bp.post("/api/tasks/batch")
 def create_tasks_batch():
+    if config.TRANSCRIPTION_LITE:
+        return jsonify({"error": "api endpoint not found"}), 404
     uploads = request.files.getlist("files")
     if not uploads:
         uploads = request.files.getlist("file")
@@ -117,12 +122,15 @@ def get_task(task_id):
     task["video_info"] = json.loads(task.get("video_info", "{}"))
     task["task_progress"] = db.get_task_progress(task_id)
     task["segment_progress"] = db.get_latest_segment_progress(task_id)
-    task["gpu_live"] = db_gpu.get_current_gpu_usage()
+    if not config.TRANSCRIPTION_LITE:
+        task["gpu_live"] = db_gpu.get_current_gpu_usage()
     return jsonify(task)
 
 
 @bp.get("/api/tasks/<task_id>/preview/<kind>")
 def get_preview(task_id, kind):
+    if config.TRANSCRIPTION_LITE:
+        return jsonify({"error": "api endpoint not found"}), 404
     run_dir = OUTPUT_ROOT / f"run_{task_id}"
     if kind == "original":
         path = run_dir / "preview_original.jpg"

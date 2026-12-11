@@ -18,8 +18,9 @@ const readGit = (...args) => {
 // 镜像构建没有 .git，由 CI 传入；本地开发直接读取当前工作区。
 const buildChannel = process.env.BUILD_CHANNEL || (readGit("branch", "--show-current") === "main" ? "stable" : "dev");
 const gitSha = process.env.GIT_SHA || readGit("rev-parse", "HEAD");
+const transcriptionLite = process.env.VITE_TRANSCRIPTION_LITE === "1";
 const buildInfo = {
-  channel: buildChannel === "stable" ? "稳定版" : "开发版",
+  channel: transcriptionLite ? "ARM64" : buildChannel === "stable" ? "稳定版" : "开发版",
   gitHash: /^[a-f0-9]{7,40}$/i.test(gitSha) ? gitSha.slice(0, 7) : "未知提交",
 };
 
@@ -41,7 +42,7 @@ export default defineConfig({
   define: {
     __BUILD_INFO__: JSON.stringify(buildInfo),
   },
-  plugins: [vue(), copyFfmpegCore()],
+  plugins: transcriptionLite ? [vue()] : [vue(), copyFfmpegCore()],
   build: {
     outDir: "dist",
     emptyOutDir: true

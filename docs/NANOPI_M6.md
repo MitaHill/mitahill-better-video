@@ -1,0 +1,28 @@
+# NanoPi M6 转录精简版
+
+运行底座为 16 GB 的 NanoPi M6、Debian 13 ARM64 和 Docker Compose。BetterVideo 接收音频或视频，用 CPU FFmpeg 从视频提取音频，将音频交给 ElevenLabs Scribe v2。选择翻译时，字幕文本发往 DeepSeek 的 OpenAI 兼容接口。支持 SRT 和 WebVTT。启用翻译后，结果包含使用同一时间轴的原文、译文和双语字幕。
+
+## 构建与发布
+
+`build-transcription-lite.yml` 在精简版分支上运行。GitHub Actions 使用原生 ARM64 Runner 构建、测试和启动 Compose 验证。通过后发布到 Docker Hub 的 `kindmitaishere/mitahill-better-video-transcription-lite`。日常部署用 `latest`，固定到某次构建时在 `.env` 设置 `BETTERVIDEO_IMAGE_TAG=sha-<完整提交 SHA>`。
+
+## 在 M6 启动
+
+1. 将 `deploy/compose/docker-compose.transcription-lite.yml` 放到 M6 的 `/opt/better-video/compose.yaml`。
+2. 在同目录创建权限为 `0600` 的 `.env`，填入本机配置。
+
+   ```dotenv
+   ADMIN_INITIAL_PASSWORD=
+   ELEVENLABS_API_KEY=
+   DEEPSEEK_API_KEY=
+   DEEPSEEK_BASE_URL=https://api.deepseek.com
+   DEEPSEEK_MODEL=deepseek-flash
+   ```
+
+   DeepSeek 地址和模型可以省略，默认使用上面的值。两个 API 密钥由容器运行时读取，变更后重新运行 `docker compose up -d`。
+
+3. 在 M6 的 `/opt/better-video` 执行 `docker compose up -d`，然后用 `docker compose ps` 查看状态。Compose 会从 Docker Hub 拉取镜像。本机端口默认是 `127.0.0.1:8501`。
+4. 在 Mac 用 `ssh -N -L 8501:127.0.0.1:8501 workbox` 转发，再打开 [BetterVideo](http://127.0.0.1:8501)。
+5. 上传带语音的音频或视频，选择 SRT 或 VTT。需要译文时选择目标语言。任务完成后下载字幕并检查时间码。外部流程也可通过 `POST /api/transcriptions` 提交任务。
+
+任务记录和字幕文件保存在独立的 Docker 数据卷。提交入口沿用 BetterVideo 工作台的访问方式。若把监听地址从回环改成局域网地址，由能访问该端口的人提交的任务会使用已配置的云端额度。

@@ -1,4 +1,5 @@
-import { onMounted, onUnmounted, reactive, ref } from "vue";
+import { TRANSCRIPTION_LITE } from "../constants/edition";
+import { onMounted, onUnmounted, reactive, ref, watch } from "vue";
 import { useWorkbenchCategory } from "./workbench/useWorkbenchCategory";
 import { useWorkbenchFormsState } from "./workbench/useWorkbenchFormsState";
 import { useWorkbenchRecommendations } from "./workbench/useWorkbenchRecommendations";
@@ -128,7 +129,8 @@ export const useWorkbenchController = () => {
       }
       transcriptionRuntimeConfig.value = data;
       if (
-        transcribeForm.transcriptionBackend === "elevenlabs"
+        !TRANSCRIPTION_LITE
+        && transcribeForm.transcriptionBackend === "elevenlabs"
         && !data?.transcription?.elevenlabs_configured
       ) {
         transcribeForm.transcriptionBackend = "whisper";
@@ -142,16 +144,22 @@ export const useWorkbenchController = () => {
   onMounted(() => {
     initTheme();
     initCategoryRouting();
-    fetchRecommendations();
     fetchTranscriptionRuntimeConfig();
-    if (!convertForm.watermarkTimeline.length) {
-      addWatermarkSegment();
-    }
-    if (!chain.chainSteps.length) {
-      chain.addStep("enhance");
+    if (!TRANSCRIPTION_LITE) {
+      fetchRecommendations();
+      if (!convertForm.watermarkTimeline.length) {
+        addWatermarkSegment();
+      }
+      if (!chain.chainSteps.length) {
+        chain.addStep("enhance");
+      }
     }
     fetchConstraints();
     initRealtime();
+  });
+
+  watch(activeCategory, (category) => {
+    if (TRANSCRIPTION_LITE && category === "transcribe") fetchTranscriptionRuntimeConfig();
   });
 
   onUnmounted(() => {

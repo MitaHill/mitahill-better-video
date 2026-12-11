@@ -141,6 +141,9 @@ def get_env_preview_stride(key, default):
 
 # --- Configuration Mapping ---
 try:
+    TRANSCRIPTION_LITE = get_env_bool("BETTERVIDEO_TRANSCRIPTION_LITE", False)
+    DEFAULT_TRANSCRIPTION_BACKEND = "elevenlabs" if TRANSCRIPTION_LITE else "whisper"
+    SERVER_PORT = get_env_int("BETTERVIDEO_PORT", 8501) if TRANSCRIPTION_LITE else 8501
     TASK_TTL_HOURS = get_env_float("TASK_TTL_HOURS", 12.0)
     DEFAULT_UPSCALE_FACTOR = get_env_int("DEFAULT_UPSCALE_FACTOR", 0)
     DEFAULT_MODEL_NAME = os.getenv("DEFAULT_MODEL_NAME", "realesrgan-x4plus")
@@ -154,8 +157,8 @@ try:
     PREVIEW_EVERY_N_FRAMES = get_env_preview_stride("PREVIEW_EVERY_N_FRAMES", 5)
     ENABLE_AUDIO_ENHANCEMENT = get_env_bool("ENABLE_AUDIO_ENHANCEMENT", False)
     PRE_DENOISE_MODE = os.getenv("PRE_DENOISE_MODE", "off")
-    FFMPEG_USE_GPU = get_env_bool("FFMPEG_USE_GPU", True)
-    EVENTS_ENDPOINT = os.getenv("EVENTS_ENDPOINT", "http://127.0.0.1:8501/api/events")
+    FFMPEG_USE_GPU = not TRANSCRIPTION_LITE and get_env_bool("FFMPEG_USE_GPU", True)
+    EVENTS_ENDPOINT = os.getenv("EVENTS_ENDPOINT", f"http://127.0.0.1:{SERVER_PORT}/api/events")
     FALLBACK_VRAM_GB = get_env_float("FALLBACK_VRAM_GB", 4.0)
     LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO").upper()
     ADMIN_INITIAL_PASSWORD = os.getenv("ADMIN_INITIAL_PASSWORD", "kindmita")
@@ -166,6 +169,7 @@ try:
     )
     REAL_IP_TRUSTED_PROXIES = parse_trusted_proxies(REAL_IP_TRUSTED_PROXIES_RAW)
     EVENTS_SHARED_TOKEN = os.getenv("EVENTS_SHARED_TOKEN", "")
+    ELEVENLABS_API_KEY = os.getenv("ELEVENLABS_API_KEY", "").strip()
     TRANSCRIPTION_TRANSLATOR_PROVIDER = os.getenv("TRANSCRIPTION_TRANSLATOR_PROVIDER", "none").strip().lower()
     TRANSCRIPTION_TRANSLATOR_BASE_URL = os.getenv("TRANSCRIPTION_TRANSLATOR_BASE_URL", "").strip()
     TRANSCRIPTION_TRANSLATOR_MODEL = os.getenv("TRANSCRIPTION_TRANSLATOR_MODEL", "").strip()
@@ -238,6 +242,17 @@ def initialize_context():
     global _initialized, DEFAULT_SMART_TILE_SIZE, DEFAULT_SMART_UPSCALE_FACTOR, _init_info
     if _initialized: return
     
+    if TRANSCRIPTION_LITE:
+        for executable in ("ffmpeg", "ffprobe"):
+            try:
+                subprocess.run([executable, "-version"], check=True, capture_output=True)
+            except (OSError, subprocess.CalledProcessError) as exc:
+                logger.critical("转录精简版需要可执行的 %s: %s", executable, exc)
+                sys.exit(1)
+        _init_info = {"edition": "transcription-lite"}
+        _initialized = True
+        return _init_info
+
     log_system_info()
     try:
         gpu_result = subprocess.run(

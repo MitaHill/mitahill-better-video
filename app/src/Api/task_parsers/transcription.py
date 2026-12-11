@@ -34,7 +34,7 @@ def parse_transcription_task_params(form):
 
     parsed = {
         "task_category": "transcribe",
-        "transcription_backend": (form.get("transcription_backend", "whisper") or "whisper").strip().lower(),
+        "transcription_backend": (form.get("transcription_backend") or config.DEFAULT_TRANSCRIPTION_BACKEND).strip().lower(),
         "transcribe_mode": (form.get("transcribe_mode", "subtitle_zip") or "subtitle_zip").lower(),
         "subtitle_format": (form.get("subtitle_format", "srt") or "srt").lower(),
         "whisper_model": (
@@ -71,4 +71,9 @@ def parse_transcription_task_params(form):
         "beam_size": int_from_form(form, "beam_size", 5),
         "best_of": int_from_form(form, "best_of", 5),
     }
+    if config.TRANSCRIPTION_LITE:
+        for key in ("whisper_model", "temperature", "beam_size", "best_of"):
+            parsed.pop(key)
+        # 密钥在任务进程中读取，避免写入任务参数。
+        parsed.pop("translator_api_key")
     return parsed

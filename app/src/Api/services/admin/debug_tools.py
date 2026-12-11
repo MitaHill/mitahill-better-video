@@ -1,6 +1,8 @@
 import logging
 from typing import Dict, Optional
 
+from app.src.Config import settings as config
+
 from .model_checks import (
     resolve_model_entry,
     test_translation_provider,
@@ -12,7 +14,7 @@ from .transcription_catalog import (
     get_models_for_backend,
     model_is_supported_by_backend,
 )
-from .transcription_config import get_transcription_config
+from .transcription_config import get_elevenlabs_api_key, get_transcription_config
 
 logger = logging.getLogger("ADMIN_DEBUG")
 
@@ -157,6 +159,8 @@ def run_transcription_model_test(
 def run_translation_provider_test() -> Dict:
     current = get_transcription_config()
     translation = current.get("translation") or {}
+    if config.TRANSCRIPTION_LITE:
+        translation = {**translation, "api_key": config.TRANSCRIPTION_TRANSLATOR_API_KEY}
     result = test_translation_provider(translation)
     if not result.get("ok"):
         logger.error("Translation source test failed: %s", result.get("error"))
@@ -166,8 +170,7 @@ def run_translation_provider_test() -> Dict:
 def run_elevenlabs_connection_test() -> Dict:
     from app.src.Worker.pipelines.transcription.scribe_engine import test_connection
 
-    current = get_transcription_config()
-    api_key = str((current.get("elevenlabs") or {}).get("api_key") or "").strip()
+    api_key = get_elevenlabs_api_key()
     try:
         return test_connection(api_key)
     except Exception as exc:

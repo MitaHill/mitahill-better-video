@@ -1,0 +1,82 @@
+name: 发布转录精简版 ARM64 镜像
+
+on:
+  push:
+    branches:
+      - codex/nanopi-m6-transcription-lite
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: transcription-lite-dockerhub
+  cancel-in-progress: true
+
+env:
+  IMAGE_REPO: kindmitaishere/mitahill-better-video-transcription-lite
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/codex/nanopi-m6-transcription-lite'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    steps:
+      - name: 准备源码
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: 准备 Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: 构建 ARM64 镜像
+        run: |
+          docker build --platform linux/arm64 \
+            --file deploy/docker/transcription-lite/Dockerfile \
+            --build-arg GIT_SHA="$GITHUB_SHA" \
+            --tag "$IMAGE_REPO:sha-$GITHUB_SHA" .
+
+      - name: 验证前端及后端
+        run: |
+          set -euo pipefail
+          npm ci --prefix app/WebUI
+          npm test --prefix app/WebUI
+
+          image="$IMAGE_REPO:sha-$GITHUB_SHA"
+          tests_mount="$PWD/scripts/tests:/workspace/tests:ro"
+          docker run --rm -e PYTHONPYCACHEPREFIX=/tmp/bettervideo-pycache "$image" python -m compileall -q app/src
+          docker run --rm -v "$tests_mount" "$image" python -m unittest -v \
+            tests.test_transcription_lite tests.test_scribe_engine tests.test_subtitle_formatting \
+            tests.test_translation tests.test_task_process_supervisor tests.test_banner
+          docker run --rm -e BETTERVIDEO_TRANSCRIPTION_LITE=0 -v "$tests_mount" "$image" \
+            python -m unittest -v tests.test_task_api tests.test_transcription_backend_guard \
+            tests.test_transcription_config tests.test_transcription_catalog
+
+      - name: 验证容器启动
+        env:
+          ADMIN_INITIAL_PASSWORD: ci-only-password
+        run: |
+          set -euo pipefail
+          export BETTERVIDEO_IMAGE_TAG="sha-$GITHUB_SHA"
+          compose=(docker compose -f deploy/compose/docker-compose.transcription-lite.yml)
+          "${compose[@]}" config --quiet
+          trap '"${compose[@]}" logs --tail 30; "${compose[@]}" down -v' EXIT
+          "${compose[@]}" up -d --pull never --wait --wait-timeout 90
+          curl --fail-with-body --silent --show-error http://127.0.0.1:8501/api/health \
+            | jq -e '.db == "ok" and .worker == "running"'
+          curl --fail-with-body --silent --show-error http://127.0.0.1:8501/api/transcriptions/runtime-config \
+            | jq -e '.transcription.backend == "elevenlabs" and .transcription.installed_models == []'
+
+      - name: 发布到 Docker Hub
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$DOCKERHUB_TOKEN" | docker login --username "$DOCKERHUB_USERNAME" --password-stdin
+          docker push "$IMAGE_REPO:sha-$GITHUB_SHA"
+          docker tag "$IMAGE_REPO:sha-$GITHUB_SHA" "$IMAGE_REPO:latest"
+          docker push "$IMAGE_REPO:latest"

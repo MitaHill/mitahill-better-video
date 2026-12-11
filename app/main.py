@@ -2,6 +2,7 @@ import eventlet
 eventlet.monkey_patch()
 
 import logging
+import os
 import signal
 import sys
 from pathlib import Path
@@ -13,7 +14,6 @@ if str(ROOT_DIR) not in sys.path:
 from app.src.Config.logging_setup import configure_logging
 from app.src.Utils.banner import print_banner
 from app.src.Services.gpu_sampler_service import GpuSamplerService
-from app.src.Services.startup_self_check_service import run_startup_self_check_subprocess
 from app.src.Services.worker_service import WorkerService
 from flask_socketio import SocketIO, join_room
 from app.src.Api.services.admin import get_transcription_config
@@ -41,20 +41,26 @@ def main():
     db.init_db()
     db_admin.ensure_admin_password(config.ADMIN_INITIAL_PASSWORD)
     db_admin.ensure_real_ip_trusted_proxies(config.REAL_IP_TRUSTED_PROXIES_RAW)
-    transcription_config = get_transcription_config()
-    run_startup_self_check_subprocess(config_payload=transcription_config)
+    if not config.TRANSCRIPTION_LITE:
+        from app.src.Services.startup_self_check_service import run_startup_self_check_subprocess
+
+        transcription_config = get_transcription_config()
+        run_startup_self_check_subprocess(config_payload=transcription_config)
     logger.info("Init recommendations: %s", init_info)
 
     worker_service = _build_worker_service()
     worker_service.start()
     logger.info("Worker status: %s", worker_service.status())
-    gpu_sampler_service = _build_gpu_sampler_service()
-    gpu_sampler_service.start()
-    logger.info("GPU sampler status: %s", gpu_sampler_service.status())
+    gpu_sampler_service = None
+    if not config.TRANSCRIPTION_LITE:
+        gpu_sampler_service = _build_gpu_sampler_service()
+        gpu_sampler_service.start()
+        logger.info("GPU sampler status: %s", gpu_sampler_service.status())
 
     def shutdown_handler(*_args):
         logger.info("Shutting down services...")
-        gpu_sampler_service.stop()
+        if gpu_sampler_service is not None:
+            gpu_sampler_service.stop()
         worker_service.stop()
         sys.exit(0)
 
@@ -90,7 +96,8 @@ def main():
                 if batch:
                     socketio.emit("frame", batch, room=task_id)
 
-    socketio.run(app, host="0.0.0.0", port=8501)
+    host = os.getenv("BETTERVIDEO_HOST", "0.0.0.0") if config.TRANSCRIPTION_LITE else "0.0.0.0"
+    socketio.run(app, host=host, port=config.SERVER_PORT)
 
 
 if __name__ == "__main__":

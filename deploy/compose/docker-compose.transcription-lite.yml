@@ -1,0 +1,20 @@
+services:
+  transcription-lite:
+    image: kindmitaishere/mitahill-better-video-transcription-lite:${BETTERVIDEO_IMAGE_TAG:-latest}
+    platform: linux/arm64
+    pull_policy: always
+    restart: unless-stopped
+    ports:
+      - "${BETTERVIDEO_BIND_ADDRESS:-127.0.0.1}:${BETTERVIDEO_PORT:-8501}:8501"
+    environment:
+      ADMIN_INITIAL_PASSWORD: "${ADMIN_INITIAL_PASSWORD:?请在部署目录的 .env 中设置管理密码}"
+      ELEVENLABS_API_KEY: "${ELEVENLABS_API_KEY:-}"
+      TRANSCRIPTION_TRANSLATOR_PROVIDER: openai_compatible
+      TRANSCRIPTION_TRANSLATOR_API_KEY: "${DEEPSEEK_API_KEY:-}"
+      TRANSCRIPTION_TRANSLATOR_BASE_URL: "${DEEPSEEK_BASE_URL:-https://api.deepseek.com}"
+      TRANSCRIPTION_TRANSLATOR_MODEL: "${DEEPSEEK_MODEL:-deepseek-flash}"
+    volumes:
+      - transcription-lite-storage:/workspace/storage
+
+volumes:
+  transcription-lite-storage:

@@ -19,7 +19,7 @@ def default_transcription_config() -> Dict[str, Any]:
     return {
         "version": 1,
         "transcription": {
-            "backend": "whisper",
+            "backend": config.DEFAULT_TRANSCRIPTION_BACKEND,
             "active_model": "large-v3",
             "allowed_models": ["large-v3"],
         },
@@ -27,7 +27,7 @@ def default_transcription_config() -> Dict[str, Any]:
             "provider": config.TRANSCRIPTION_TRANSLATOR_PROVIDER or "none",
             "base_url": config.TRANSCRIPTION_TRANSLATOR_BASE_URL,
             "model": config.TRANSCRIPTION_TRANSLATOR_MODEL,
-            "api_key": config.TRANSCRIPTION_TRANSLATOR_API_KEY,
+            "api_key": "" if config.TRANSCRIPTION_LITE else config.TRANSCRIPTION_TRANSLATOR_API_KEY,
             "prompt": config.TRANSCRIPTION_TRANSLATOR_PROMPT,
             "fallback_mode": "model_full_text",
         },
@@ -61,21 +61,29 @@ def _deep_merge(base: Dict[str, Any], override: Dict[str, Any]) -> Dict[str, Any
     return out
 
 
-def _normalize_config(raw: Dict[str, Any]) -> Dict[str, Any]:
-    merged = _deep_merge(default_transcription_config(), raw or {})
-
-    backend = str(merged["transcription"].get("backend") or "whisper").strip().lower()
+def _normalize_whisper_config(transcription):
+    backend = str(transcription.get("backend") or "whisper").strip().lower()
     if backend not in _VALID_BACKENDS:
         backend = "whisper"
-    merged["transcription"]["backend"] = backend
-    merged["transcription"]["active_model"] = str(
-        merged["transcription"].get("active_model") or "large-v3"
+    transcription["backend"] = backend
+    transcription["active_model"] = str(
+        transcription.get("active_model") or "large-v3"
     ).strip().lower()
 
     backend_supported = get_models_for_backend(backend)
-    if merged["transcription"]["active_model"] not in set(backend_supported):
-        merged["transcription"]["active_model"] = "large-v3"
-    merged["transcription"]["allowed_models"] = list(backend_supported)
+    if transcription["active_model"] not in set(backend_supported):
+        transcription["active_model"] = "large-v3"
+    transcription["allowed_models"] = list(backend_supported)
+
+
+def _normalize_config(raw: Dict[str, Any]) -> Dict[str, Any]:
+    defaults = default_transcription_config()
+    merged = _deep_merge(defaults, raw or {})
+
+    if config.TRANSCRIPTION_LITE:
+        merged["transcription"] = {"backend": "elevenlabs", "active_model": "scribe_v2", "allowed_models": []}
+    else:
+        _normalize_whisper_config(merged["transcription"])
 
     provider = str(merged["translation"].get("provider") or "none").strip().lower()
     if provider not in _VALID_TRANSLATORS:
@@ -95,6 +103,14 @@ def _normalize_config(raw: Dict[str, Any]) -> Dict[str, Any]:
     merged["elevenlabs"] = {
         "api_key": str(elevenlabs.get("api_key") or "").strip(),
     }
+
+    if config.TRANSCRIPTION_LITE:
+        for field in ("provider", "base_url", "model", "api_key"):
+            merged["translation"][field] = defaults["translation"][field]
+        merged["elevenlabs"]["api_key"] = ""
+        merged.pop("download", None)
+        merged.pop("runtime", None)
+        return merged
 
     aria2 = merged["download"].get("aria2") or {}
     try:
@@ -169,10 +185,17 @@ def get_public_transcription_config() -> Dict[str, Any]:
     configured = bool(str(elevenlabs.pop("api_key", "") or "").strip())
     elevenlabs["api_key_configured"] = configured
     current["elevenlabs"] = elevenlabs
+    if config.TRANSCRIPTION_LITE:
+        translation = current["translation"]
+        translation.pop("api_key", None)
+        translation["api_key_configured"] = bool(config.TRANSCRIPTION_TRANSLATOR_API_KEY)
+        elevenlabs["api_key_configured"] = bool(config.ELEVENLABS_API_KEY)
     return current
 
 
 def get_elevenlabs_api_key() -> str:
+    if config.TRANSCRIPTION_LITE:
+        return config.ELEVENLABS_API_KEY
     current = get_transcription_config()
     return str((current.get("elevenlabs") or {}).get("api_key") or "").strip()
 
@@ -181,15 +204,20 @@ def get_parser_defaults() -> Dict[str, Any]:
     current = get_transcription_config()
     transcription = current.get("transcription") or {}
     translation = current.get("translation") or {}
-    elevenlabs = current.get("elevenlabs") or {}
+    if config.TRANSCRIPTION_LITE:
+        translation_api_key = config.TRANSCRIPTION_TRANSLATOR_API_KEY
+        elevenlabs_api_key = config.ELEVENLABS_API_KEY
+    else:
+        translation_api_key = translation.get("api_key")
+        elevenlabs_api_key = (current.get("elevenlabs") or {}).get("api_key")
     return {
         "transcription_backend": str(transcription.get("backend") or "whisper").strip().lower(),
         "whisper_model": str(transcription.get("active_model") or "large-v3").strip().lower(),
         "translator_provider": str(translation.get("provider") or "none").strip().lower(),
         "translator_base_url": str(translation.get("base_url") or "").strip(),
         "translator_model": str(translation.get("model") or "").strip(),
-        "translator_api_key": str(translation.get("api_key") or "").strip(),
+        "translator_api_key": str(translation_api_key or "").strip(),
         "translator_prompt": str(translation.get("prompt") or "").strip(),
         "translator_fallback_mode": str(translation.get("fallback_mode") or "model_full_text").strip().lower(),
-        "elevenlabs_api_key_configured": bool(str(elevenlabs.get("api_key") or "").strip()),
+        "elevenlabs_api_key_configured": bool(str(elevenlabs_api_key or "").strip()),
     }

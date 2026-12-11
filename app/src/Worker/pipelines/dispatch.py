@@ -2,11 +2,10 @@ import json
 import logging
 from datetime import datetime, timezone
 
+from app.src.Config import settings as config
 from app.src.Database import core as db
 from app.src.Notifications.events import send_event
 
-from .conversion import process_conversion_task
-from .enhancement import process_enhancement_task
 from .transcription import process_transcription_task
 
 logger = logging.getLogger("PROCESSOR")
@@ -32,16 +31,22 @@ def process_task(task):
                 "updated_at": datetime.now(timezone.utc).isoformat(),
             }
         )
-        if category == "convert":
-            logger.info("Task %s routed to conversion pipeline.", task_id)
-            process_conversion_task(task)
-            return
         if category == "transcribe":
             logger.info("Task %s routed to transcription pipeline.", task_id)
             process_transcription_task(task)
             return
+        if config.TRANSCRIPTION_LITE:
+            raise RuntimeError("转录精简版只支持转录任务")
+        if category == "convert":
+            from .conversion import process_conversion_task
+
+            logger.info("Task %s routed to conversion pipeline.", task_id)
+            process_conversion_task(task)
+            return
         if category == "download":
             raise RuntimeError("下载功能已移除，该任务无法执行")
+
+        from .enhancement import process_enhancement_task
 
         process_enhancement_task(task)
     except Exception as exc:

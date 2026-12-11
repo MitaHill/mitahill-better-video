@@ -65,7 +65,7 @@
           </div>
 
           <AdminGpuUsageChart
-            v-if="activeMenuKey === 'overview'"
+            v-if="!TRANSCRIPTION_LITE && activeMenuKey === 'overview'"
             :series="gpuUsage.series"
             :loading="gpuUsage.loading"
             :error="gpuUsage.error"
@@ -186,6 +186,7 @@
 </template>
 
 <script setup>
+import { TRANSCRIPTION_LITE } from "../../constants/edition";
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 
 import { useWorkbenchAdmin } from "../../composables/workbench/useWorkbenchAdmin";
@@ -267,7 +268,7 @@ const stopTimer = () => {
 const needOverviewRefresh = () => ["overview", "tasks", "ips"].includes(activeMenuKey.value);
 const needModelDownloadRefresh = () => activeMenuKey.value === "transcribe_cfg_catalog";
 const needLogsRefresh = () => activeMenuKey.value === "logs_warn";
-const needGpuUsageRefresh = () => activeMenuKey.value === "overview";
+const needGpuUsageRefresh = () => !TRANSCRIPTION_LITE && activeMenuKey.value === "overview";
 
 const startTimer = () => {
   stopTimer();
@@ -422,7 +423,7 @@ const loadByMenuKey = async (value) => {
   }
   if (needOverviewRefresh()) {
     await fetchOverview();
-    if (value === "overview") {
+    if (needGpuUsageRefresh()) {
       await fetchGpuUsage(gpuUsage.rangeSeconds || 60);
     }
   }

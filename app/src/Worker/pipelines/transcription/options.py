@@ -33,11 +33,15 @@ def _to_float(value, default=0.0, min_value=None, max_value=None):
 
 def normalize_transcription_options(raw):
     options = raw or {}
-    backend = (options.get("transcription_backend") or "whisper").strip().lower()
+    backend = (options.get("transcription_backend") or config.DEFAULT_TRANSCRIPTION_BACKEND).strip().lower()
+    if config.TRANSCRIPTION_LITE and backend != "elevenlabs":
+        raise ValueError("转录精简版只支持 ElevenLabs 转录")
     if backend not in VALID_TRANSCRIPTION_BACKENDS:
         backend = "whisper"
 
     mode = (options.get("transcribe_mode") or "subtitle_zip").strip().lower()
+    if config.TRANSCRIPTION_LITE and mode != "subtitle_zip":
+        raise ValueError("转录精简版只支持字幕导出")
     if mode not in VALID_TRANSCRIBE_MODES:
         mode = "subtitle_zip"
 
@@ -97,4 +101,13 @@ def normalize_transcription_options(raw):
         "generate_bilingual": True,
         "export_json": False,
     }
+    if config.TRANSCRIPTION_LITE and translate_to:
+        from app.src.Api.services.admin.transcription_config import get_parser_defaults
+
+        defaults = get_parser_defaults()
+        if defaults["translator_base_url"] != translator_base_url:
+            raise ValueError("翻译服务地址已变更，请重新提交任务")
+        if not defaults["translator_api_key"]:
+            raise ValueError("请在部署目录的 .env 中设置 DEEPSEEK_API_KEY")
+        normalized["translator_api_key"] = defaults["translator_api_key"]
     return normalized

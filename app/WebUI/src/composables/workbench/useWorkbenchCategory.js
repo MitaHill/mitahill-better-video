@@ -1,13 +1,13 @@
 import { ref } from "vue";
-import { CATEGORY_PATH, getCategoryByPath } from "../../constants/workbench";
+import { CATEGORY_PATH, DEFAULT_CATEGORY, getCategoryByPath } from "../../constants/workbench";
 
 export const useWorkbenchCategory = () => {
-  const activeCategory = ref("enhance");
+  const activeCategory = ref(DEFAULT_CATEGORY);
 
   const switchCategory = (category) => {
-    const safeCategory = Object.prototype.hasOwnProperty.call(CATEGORY_PATH, category) ? category : "enhance";
+    const safeCategory = Object.prototype.hasOwnProperty.call(CATEGORY_PATH, category) ? category : DEFAULT_CATEGORY;
     activeCategory.value = safeCategory;
-    const targetPath = CATEGORY_PATH[safeCategory] || CATEGORY_PATH.enhance;
+    const targetPath = CATEGORY_PATH[safeCategory] || CATEGORY_PATH[DEFAULT_CATEGORY];
     if (window.location.pathname !== targetPath) {
       window.history.pushState({ category: safeCategory }, "", targetPath);
     }
@@ -15,7 +15,7 @@ export const useWorkbenchCategory = () => {
 
   const syncCategoryFromPath = () => {
     activeCategory.value = getCategoryByPath(window.location.pathname);
-    const targetPath = CATEGORY_PATH[activeCategory.value] || CATEGORY_PATH.enhance;
+    const targetPath = CATEGORY_PATH[activeCategory.value] || CATEGORY_PATH[DEFAULT_CATEGORY];
     if (window.location.pathname !== targetPath) {
       window.history.replaceState({ category: activeCategory.value }, "", targetPath);
     }

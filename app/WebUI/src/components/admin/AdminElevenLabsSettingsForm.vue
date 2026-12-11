@@ -6,6 +6,7 @@
     <div class="field compact">
       <label>API Key</label>
       <input
+        v-if="!TRANSCRIPTION_LITE"
         v-model="apiKey"
         type="password"
         autocomplete="new-password"
@@ -15,14 +16,16 @@
       <p class="notice" style="margin-top: 6px;">状态：{{ configured ? "已配置" : "未配置" }}</p>
     </div>
 
+    <p v-if="TRANSCRIPTION_LITE" class="notice">通过部署目录的 .env 设置 ELEVENLABS_API_KEY。</p>
+
     <div class="action-row" style="margin-top: 12px;">
-      <button type="button" :disabled="loading || !apiKey.trim()" @click="save">
+      <button v-if="!TRANSCRIPTION_LITE" type="button" :disabled="loading || !apiKey.trim()" @click="save">
         {{ loading ? "保存中..." : "保存" }}
       </button>
       <button class="secondary" type="button" :disabled="loading || testLoading || !configured" @click="onTest">
         {{ testLoading ? "测试中..." : "测试连接" }}
       </button>
-      <button class="secondary" type="button" :disabled="loading || !configured" @click="clearKey">移除密钥</button>
+      <button v-if="!TRANSCRIPTION_LITE" class="secondary" type="button" :disabled="loading || !configured" @click="clearKey">移除密钥</button>
     </div>
 
     <p v-if="error" class="notice" style="color: var(--accent-2); margin-top: 10px;">{{ error }}</p>
@@ -35,6 +38,7 @@
 </template>
 
 <script setup>
+import { TRANSCRIPTION_LITE } from "../../constants/edition";
 import { computed, ref, watch } from "vue";
 
 const props = defineProps({

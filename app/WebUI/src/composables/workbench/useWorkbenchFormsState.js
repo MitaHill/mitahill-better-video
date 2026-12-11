@@ -1,3 +1,4 @@
+import { TRANSCRIPTION_LITE } from "../../constants/edition.js";
 import { reactive, ref } from "vue";
 
 const buildSegment = (label = "A") => ({
@@ -65,7 +66,7 @@ export const useWorkbenchFormsState = () => {
 
   const convertMediaInfo = ref([]);
   const transcribeForm = reactive({
-    transcriptionBackend: "whisper",
+    transcriptionBackend: TRANSCRIPTION_LITE ? "elevenlabs" : "whisper",
     transcribeMode: "subtitle_zip",
     subtitleFormat: "srt",
     whisperModel: "",

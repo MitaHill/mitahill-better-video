@@ -1,5 +1,13 @@
 <template>
-  <div class="panel admin-card">
+  <div v-if="TRANSCRIPTION_LITE" class="panel admin-card">
+    <h2>DeepSeek 翻译</h2>
+    <p class="notice">通过部署目录的 .env 设置 DEEPSEEK_API_KEY、DEEPSEEK_BASE_URL 和 DEEPSEEK_MODEL。</p>
+    <p class="notice">服务地址 {{ configData.translation?.base_url || "未配置" }}</p>
+    <p class="notice">模型 {{ configData.translation?.model || "未配置" }}</p>
+    <p class="notice">API Key {{ configData.translation?.api_key_configured ? "已配置" : "未配置" }}</p>
+    <p v-if="error" class="notice" style="color: var(--accent-2);">{{ error }}</p>
+  </div>
+  <div v-else class="panel admin-card">
     <h2>翻译源设置</h2>
     <p class="notice" style="margin-bottom: 10px;">用于配置转录后的翻译链路，调试菜单可直接测试当前配置。</p>
 
@@ -84,6 +92,7 @@
 </template>
 
 <script setup>
+import { TRANSCRIPTION_LITE } from "../../constants/edition";
 import { computed, reactive, watch } from "vue";
 import { TRANSCRIPTION_TARGET_LANGUAGE_OPTIONS } from "../../constants/transcriptionLanguages";
 

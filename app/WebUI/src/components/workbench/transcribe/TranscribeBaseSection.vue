@@ -23,7 +23,7 @@
     </div>
 
     <div class="inline-grid two">
-      <div class="field compact">
+      <div v-if="!TRANSCRIPTION_LITE" class="field compact">
         <label>转录类型</label>
         <select v-model="transcribeForm.transcribeMode" :disabled="isDisabled('transcribeMode') || transcribeForm.lowDataTransfer">
           <option v-for="item in transcribeModeOptions" :key="item.value" :value="item.value">{{ item.label }}</option>
@@ -37,7 +37,12 @@
       </div>
     </div>
 
-    <div class="inline-grid two">
+    <div v-if="TRANSCRIPTION_LITE" class="field compact">
+      <span>ElevenLabs Scribe v2</span>
+      <p class="notice">音频会发送至 ElevenLabs，并可能产生费用。</p>
+      <p v-if="!elevenLabsConfigured" class="notice">请在部署目录的 .env 中配置 ElevenLabs API Key。</p>
+    </div>
+    <div v-else class="inline-grid two">
       <div class="field compact">
         <label>转录引擎</label>
         <select v-model="transcribeForm.transcriptionBackend">
@@ -71,13 +76,14 @@
 
     <div class="field compact">
       <label>翻译到</label>
+      <p v-if="TRANSCRIPTION_LITE && !runtimeConfig?.translation?.enabled" class="notice">选用翻译前，请在部署目录的 .env 中配置 DeepSeek。</p>
       <select v-model="transcribeForm.translateTo" :disabled="isDisabled('translateTo')">
         <option value="">不翻译</option>
         <option v-for="item in translateTargetOptions" :key="item.value" :value="item.value">{{ item.label }}</option>
       </select>
     </div>
 
-    <div v-if="showSourcePicker" class="field low-data-field">
+    <div v-if="showSourcePicker && !TRANSCRIPTION_LITE" class="field low-data-field">
       <label class="check-inline">
         <input
           type="checkbox"
@@ -93,6 +99,7 @@
 </template>
 
 <script setup>
+import { TRANSCRIPTION_LITE } from "../../../constants/edition";
 import { computed, ref } from "vue";
 import {
   TRANSCRIPTION_LANGUAGE_CODES,

@@ -1,3 +1,5 @@
+from app.src.Config import settings as config
+
 from .admin import bp as admin_bp
 from .admin_sections import (
     admin_debug_bp,
@@ -19,13 +21,14 @@ def register_routes(app):
     app.register_blueprint(health_bp)
     app.register_blueprint(admin_bp)
     app.register_blueprint(admin_transcription_config_bp)
-    app.register_blueprint(admin_transcription_models_bp)
     app.register_blueprint(admin_debug_bp)
     app.register_blueprint(admin_logs_bp)
     app.register_blueprint(batches_bp)
-    app.register_blueprint(chains_bp)
     app.register_blueprint(tasks_bp)
     app.register_blueprint(conversions_bp)
     app.register_blueprint(transcriptions_bp)
     app.register_blueprint(events_bp)
     app.register_blueprint(frontend_bp)
+    if not config.TRANSCRIPTION_LITE:
+        app.register_blueprint(admin_transcription_models_bp)
+        app.register_blueprint(chains_bp)

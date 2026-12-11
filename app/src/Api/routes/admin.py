@@ -204,6 +204,8 @@ def admin_update_maintenance_mode():
 
 @bp.get("/api/admin/gpu-usage")
 def admin_get_gpu_usage():
+    if config.TRANSCRIPTION_LITE:
+        return jsonify({"error": "api endpoint not found"}), 404
     _session, err = get_admin_session(request)
     if err:
         return jsonify({"error": err}), 401
