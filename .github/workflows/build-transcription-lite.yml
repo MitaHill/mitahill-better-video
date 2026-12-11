@@ -3,7 +3,7 @@ name: 发布转录精简版 ARM64 镜像
 on:
   push:
     branches:
-      - codex/nanopi-m6-transcription-lite
+      - nanopi-m6
   workflow_dispatch:
 
 permissions:
@@ -18,7 +18,7 @@ env:
 
 jobs:
   release:
-    if: github.ref == 'refs/heads/codex/nanopi-m6-transcription-lite'
+    if: github.ref == 'refs/heads/nanopi-m6'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 20
     steps:
