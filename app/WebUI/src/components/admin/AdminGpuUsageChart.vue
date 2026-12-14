@@ -22,7 +22,7 @@
 <script setup>
 import { computed } from "vue";
 
-import { TRANSCRIPTION_LITE } from "../../constants/workbench";
+import { TRANSCRIPTION_LITE } from "../../constants/edition";
 import AdminGpuChartLegend from "./gpu/AdminGpuChartLegend.vue";
 import AdminGpuChartSvg from "./gpu/AdminGpuChartSvg.vue";
 import { GPU_RANGE_OPTIONS, buildGpuChartData } from "./gpu/chartMath";

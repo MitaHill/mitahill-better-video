@@ -43,7 +43,7 @@
 
 <script setup>
 import { computed } from "vue";
-import { TRANSCRIPTION_LITE } from "../../../constants/workbench";
+import { TRANSCRIPTION_LITE } from "../../../constants/edition";
 import { resolveStageLabel } from "../../../composables/workbench/statusViewBuilders";
 
 const props = defineProps({
