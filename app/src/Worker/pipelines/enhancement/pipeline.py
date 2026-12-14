@@ -9,6 +9,7 @@ import numpy as np
 from app.src.Database import core as db
 from app.src.Config import settings as config
 from app.src.Utils.ffmpeg import (
+    build_rkmpp_encode_args,
     run_ffmpeg,
     get_video_duration,
     get_video_total_frames,
@@ -171,26 +172,38 @@ def process_enhancement_task(task):
                         cumulative_frames += seg_frames
                 
                 db.update_task_status(task_id, "PROCESSING", 95, "Merging Parts...")
-                logger.info("Merging %s segments with NVENC.", len(segs))
                 output_codec = normalize_output_codec(params.get("output_codec"))
                 if not output_codec:
+                    if config.TRANSCRIPTION_LITE:
+                        raise RuntimeError("No available RKMPP hardware FFmpeg encoder (check /dev/mpp_service and jellyfin-ffmpeg).")
                     raise RuntimeError("No available NVIDIA FFmpeg encoder.")
                 crf = params.get("crf", 18)
-                nvenc_cmd = [
-                    "ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(concat_list),
-                    "-c:v", get_video_encoder(output_codec, prefer_gpu=True), "-preset", "p4", "-rc:v", "vbr",
-                    "-cq:v", str(crf), "-b:v", "0", "-pix_fmt", "yuv420p", "-c:a", "copy",
-                    str(output_root / out_name)
-                ]
-                fallback_cmd = [
-                    "ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(concat_list),
-                    "-c:v", get_video_encoder(output_codec, prefer_gpu=False), "-crf", str(crf), "-pix_fmt", "yuv420p", "-c:a", "copy",
-                    str(output_root / out_name)
-                ]
-                if config.FFMPEG_USE_GPU:
-                    run_ffmpeg(nvenc_cmd, fallback_args=fallback_cmd)
+                if config.TRANSCRIPTION_LITE:
+                    logger.info("Merging %s segments with RKMPP hardware encoder.", len(segs))
+                    rkmpp_cmd = [
+                        "ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(concat_list),
+                        *build_rkmpp_encode_args(output_codec, crf),
+                        "-c:a", "copy",
+                        str(output_root / out_name),
+                    ]
+                    run_ffmpeg(rkmpp_cmd)
                 else:
-                    run_ffmpeg(fallback_cmd)
+                    logger.info("Merging %s segments with NVENC.", len(segs))
+                    nvenc_cmd = [
+                        "ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(concat_list),
+                        "-c:v", get_video_encoder(output_codec, prefer_gpu=True), "-preset", "p4", "-rc:v", "vbr",
+                        "-cq:v", str(crf), "-b:v", "0", "-pix_fmt", "yuv420p", "-c:a", "copy",
+                        str(output_root / out_name)
+                    ]
+                    fallback_cmd = [
+                        "ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(concat_list),
+                        "-c:v", get_video_encoder(output_codec, prefer_gpu=False), "-crf", str(crf), "-pix_fmt", "yuv420p", "-c:a", "copy",
+                        str(output_root / out_name)
+                    ]
+                    if config.FFMPEG_USE_GPU:
+                        run_ffmpeg(nvenc_cmd, fallback_args=fallback_cmd)
+                    else:
+                        run_ffmpeg(fallback_cmd)
                 shutil.rmtree(segments_dir, ignore_errors=True)
             else:
                 db.update_task_status(task_id, "PROCESSING", 20, "Upscaling Video...")

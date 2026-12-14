@@ -159,5 +159,40 @@ class RknnNpuMetricsTests(unittest.TestCase):
                 self.assertEqual(rows_debug[1]["utilization_gpu"], 55.0)
 
 
+class RkmppEncoderTests(unittest.TestCase):
+    def test_rkmpp_only_lists_supported_hardware_codecs_without_cpu_fallback(self):
+        from app.src.Utils import ffmpeg
+
+        ffmpeg.reset_ffmpeg_encoders_cache()
+        try:
+            with (
+                patch.dict("os.environ", {"BETTERVIDEO_TRANSCRIPTION_LITE": "1"}),
+                patch.object(
+                    ffmpeg,
+                    "get_ffmpeg_encoders",
+                    return_value=frozenset({"h264_rkmpp", "hevc_rkmpp", "libx264", "libx265"}),
+                ),
+                patch.object(ffmpeg, "_can_use_encoder", side_effect=lambda enc: enc in {"h264_rkmpp", "hevc_rkmpp"}),
+            ):
+                self.assertEqual(ffmpeg.get_available_output_codecs(), ["h264", "h265"])
+                self.assertEqual(ffmpeg.get_video_encoder("h264"), "h264_rkmpp")
+                self.assertEqual(ffmpeg.get_video_encoder("h265"), "hevc_rkmpp")
+                self.assertEqual(
+                    ffmpeg.build_rkmpp_encode_args("h265", 20),
+                    ["-c:v", "hevc_rkmpp", "-rc_mode", "CQP", "-qp_init", "20", "-pix_fmt", "nv12"],
+                )
+                with self.assertRaises(RuntimeError):
+                    ffmpeg.get_video_encoder("av1")
+
+            with (
+                patch.dict("os.environ", {"BETTERVIDEO_TRANSCRIPTION_LITE": "1"}),
+                patch.object(ffmpeg, "get_ffmpeg_encoders", return_value=frozenset({"libx264", "libx265"})),
+                patch.object(ffmpeg, "_can_use_encoder", return_value=True),
+            ):
+                self.assertEqual(ffmpeg.get_available_output_codecs(), [])
+        finally:
+            ffmpeg.reset_ffmpeg_encoders_cache()
+
+
 if __name__ == "__main__":
     unittest.main()

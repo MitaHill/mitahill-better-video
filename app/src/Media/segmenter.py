@@ -5,7 +5,15 @@ import logging
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from app.src.Utils.ffmpeg import run_ffmpeg, get_video_fps, get_gpu_utilization, get_video_encoder, normalize_output_codec, get_audio_channels
+from app.src.Utils.ffmpeg import (
+    build_rkmpp_encode_args,
+    get_audio_channels,
+    get_gpu_utilization,
+    get_video_encoder,
+    get_video_fps,
+    normalize_output_codec,
+    run_ffmpeg,
+)
 from app.src.Utils.preview_cache import set_preview_from_path
 from app.src.Database import core as db
 from app.src.Config import settings as config
@@ -315,9 +323,14 @@ def process_video_with_model(
         
         output_codec = normalize_output_codec(params.get("output_codec"))
         if not output_codec:
+            if config.TRANSCRIPTION_LITE:
+                raise RuntimeError("No available RKMPP hardware FFmpeg encoder (check /dev/mpp_service and jellyfin-ffmpeg).")
             raise RuntimeError("No available NVIDIA FFmpeg encoder.")
         crf = params.get("crf", 18)
-        if config.FFMPEG_USE_GPU:
+        if config.TRANSCRIPTION_LITE:
+            rkmpp_cmd = cmd + build_rkmpp_encode_args(output_codec, crf) + [str(output_path)]
+            run_ffmpeg(rkmpp_cmd)
+        elif config.FFMPEG_USE_GPU:
             nvenc_cmd = cmd + [
                 "-c:v", get_video_encoder(output_codec, prefer_gpu=True), "-preset", "p4", "-rc:v", "vbr",
                 "-cq:v", str(crf), "-b:v", "0", "-pix_fmt", "yuv420p",

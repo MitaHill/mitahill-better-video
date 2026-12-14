@@ -79,9 +79,16 @@ ENV BETTERVIDEO_TRANSCRIPTION_LITE=1 \
     PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1
 
+ARG JELLYFIN_FFMPEG_DEB=jellyfin-ffmpeg7_7.1.4-3-trixie_arm64.deb
 WORKDIR /workspace
 RUN apt-get update && \
-    apt-get install -y --no-install-recommends aria2 ca-certificates ffmpeg && \
+    apt-get install -y --no-install-recommends aria2 ca-certificates curl && \
+    curl -fsSL -o /tmp/jellyfin-ffmpeg7.deb \
+      "https://repo.jellyfin.org/files/ffmpeg/debian/latest-7.x/arm64/${JELLYFIN_FFMPEG_DEB}" && \
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends /tmp/jellyfin-ffmpeg7.deb && \
+    rm -f /tmp/jellyfin-ffmpeg7.deb && \
+    ln -sf /usr/lib/jellyfin-ffmpeg/ffmpeg /usr/local/bin/ffmpeg && \
+    ln -sf /usr/lib/jellyfin-ffmpeg/ffprobe /usr/local/bin/ffprobe && \
     rm -rf /var/lib/apt/lists/*
 
 COPY --from=whisper-rknn-build /opt/rknn-whisper/bin/whisper-cli /usr/local/bin/whisper-cli

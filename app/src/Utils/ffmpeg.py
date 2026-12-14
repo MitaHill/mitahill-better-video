@@ -138,9 +138,18 @@ _CODEC_ENCODERS = {
     "av1": ("av1_nvenc", "libaom-av1"),
 }
 
+_RKMPP_ENCODERS = {
+    "h264": "h264_rkmpp",
+    "h265": "hevc_rkmpp",
+}
+
 
 _ENCODERS_CACHE = None
 _ENCODER_USABLE_CACHE = {}
+
+
+def _is_rkmpp_mode():
+    return os.getenv("BETTERVIDEO_TRANSCRIPTION_LITE", "").strip().lower() in {"1", "true", "yes", "on"}
 
 
 def reset_ffmpeg_encoders_cache():
@@ -169,7 +178,7 @@ def get_ffmpeg_encoders():
     except Exception:
         return frozenset()
     text = f"{result.stdout}\n{result.stderr}"
-    known = {encoder for pair in _CODEC_ENCODERS.values() for encoder in pair}
+    known = {encoder for pair in _CODEC_ENCODERS.values() for encoder in pair} | set(_RKMPP_ENCODERS.values())
     found = frozenset(
         name for name in {item for line in text.splitlines() for item in line.split()} if name in known
     )
@@ -187,12 +196,13 @@ def _can_use_encoder(encoder):
     cached = _ENCODER_USABLE_CACHE.get(encoder)
     if cached:
         return True
+    extra_args = ["-rc_mode", "CQP", "-qp_init", "18", "-pix_fmt", "nv12"] if encoder.endswith("_rkmpp") else []
     try:
         result = subprocess.run(
             [
                 "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
                 "-f", "lavfi", "-i", "color=size=640x360:rate=1",
-                "-frames:v", "1", "-c:v", encoder, "-f", "null", "-"
+                "-frames:v", "1", "-c:v", encoder, *extra_args, "-f", "null", "-"
             ],
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -210,20 +220,18 @@ def _can_use_encoder(encoder):
 
 def get_available_output_codecs():
     encoders = get_ffmpeg_encoders()
-    gpu_codecs = [
+    if _is_rkmpp_mode():
+        # NanoPi M6 模式仅允许 RKMPP 硬件编码器，不回退 CPU 软编码，不可用时快速失败。
+        return [
+            codec
+            for codec, rkmpp_encoder in _RKMPP_ENCODERS.items()
+            if rkmpp_encoder in encoders and _can_use_encoder(rkmpp_encoder)
+        ]
+    return [
         codec
         for codec, (gpu_encoder, _cpu_encoder) in _CODEC_ENCODERS.items()
         if gpu_encoder in encoders and _can_use_encoder(gpu_encoder)
     ]
-    if gpu_codecs:
-        return gpu_codecs
-    if os.getenv("BETTERVIDEO_TRANSCRIPTION_LITE", "").strip().lower() in {"1", "true", "yes", "on"}:
-        return [
-            codec
-            for codec, (_gpu_encoder, cpu_encoder) in _CODEC_ENCODERS.items()
-            if codec in {"h264", "h265"} and cpu_encoder in encoders and _can_use_encoder(cpu_encoder)
-        ]
-    return []
 
 
 def normalize_output_codec(value):
@@ -238,5 +246,18 @@ def normalize_output_codec(value):
 
 def get_video_encoder(codec, prefer_gpu=True):
     normalized = "h265" if codec == "hevc" else (codec or "h264")
+    if _is_rkmpp_mode():
+        rkmpp_encoder = _RKMPP_ENCODERS.get(normalized)
+        if not rkmpp_encoder:
+            raise RuntimeError(f"RKMPP 硬件编码不支持输出格式 '{normalized}'（不回退 CPU 软编码）。")
+        return rkmpp_encoder
     gpu_encoder, cpu_encoder = _CODEC_ENCODERS.get(normalized, _CODEC_ENCODERS["h264"])
     return gpu_encoder if prefer_gpu else cpu_encoder
+
+
+def build_rkmpp_encode_args(codec, crf=18):
+    encoder = get_video_encoder(codec, prefer_gpu=True)
+    if not encoder.endswith("_rkmpp"):
+        raise RuntimeError(f"期望 RKMPP 硬件编码器，实际得到 '{encoder}'。")
+    safe_qp = max(10, min(51, int(crf if crf is not None else 18)))
+    return ["-c:v", encoder, "-rc_mode", "CQP", "-qp_init", str(safe_qp), "-pix_fmt", "nv12"]
