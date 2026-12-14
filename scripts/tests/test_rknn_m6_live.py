@@ -8,8 +8,11 @@
 """
 
 import io
+import json
 import os
 import re
+import subprocess
+import sys
 import time
 import unittest
 import zipfile
@@ -18,6 +21,7 @@ from pathlib import Path
 import requests
 
 _SRT_TIMECODE_RE = re.compile(r"\d{2}:\d{2}:\d{2},\d{3}\s+-->\s+\d{2}:\d{2}:\d{2},\d{3}")
+_CJK_RE = re.compile(r"[\u4e00-\u9fff]")
 
 
 def _live_config():
@@ -110,6 +114,67 @@ class NanoPiM6LiveRknnWhisperTests(unittest.TestCase):
             self.assertRegex(combined, _SRT_TIMECODE_RE)
             normalized_text = " ".join(combined.lower().split())
             self.assertIn("ask not what your country can do for you", normalized_text)
+        finally:
+            self._delete_task_if_possible(task_id)
+
+    def test_slice2_rknn_health_and_fail_fast_probe(self):
+        """切片 2：/api/health/rknn 返回 RKNN 就绪，异常设备节点立即快速失败且禁止回退 CPU。"""
+        resp = requests.get(f"{self.base_url}/api/health/rknn", timeout=10)
+        self.assertEqual(resp.status_code, 200, f"RKNN 健康检查失败: {resp.text}")
+        body = resp.json()
+        self.assertTrue(body["ok"])
+        self.assertFalse(body["fallback_allowed"])
+        self.assertEqual(body["checks"]["npu_device"]["driver_name"], "rknpu")
+        self.assertTrue(body["checks"]["librknnrt"]["ok"])
+
+        bad_probe = subprocess.run(
+            [sys.executable, "-m", "app.src.Services.rknn_probe", "--device", "/dev/null"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=15,
+        )
+        self.assertEqual(bad_probe.returncode, 1)
+        bad_payload = json.loads(bad_probe.stdout)
+        self.assertFalse(bad_payload["ok"])
+        self.assertFalse(bad_payload["fallback_allowed"])
+
+    def test_slice3_rknn_whisper_with_deepseek_bilingual_translation(self):
+        """切片 3：RKNN Whisper + DeepSeek 翻译产出同时间轴原文/译文/双语字幕且不泄露密钥。"""
+        runtime = requests.get(f"{self.base_url}/api/transcriptions/runtime-config", timeout=10).json()
+        if not (runtime.get("translation") or {}).get("enabled"):
+            self.skipTest("DeepSeek 翻译未配置，跳过翻译切片")
+
+        task_id = ""
+        try:
+            with self.audio_path.open("rb") as fh:
+                resp = requests.post(
+                    f"{self.base_url}/api/transcriptions",
+                    data={
+                        "whisper_model": "base-q5_1",
+                        "subtitle_format": "srt",
+                        "language": "en",
+                        "translate_to": "zh",
+                    },
+                    files={"media_files": (self.audio_path.name, fh, "audio/wav")},
+                    timeout=30,
+                )
+            self.assertEqual(resp.status_code, 201, f"提交翻译任务失败: {resp.status_code} {resp.text}")
+            task_id = resp.json()["task_id"]
+
+            final = self._wait_task_terminal(task_id, timeout_sec=180.0)
+            self.assertEqual(final.get("status"), "COMPLETED", f"翻译任务未成功: {final}")
+            self.assertNotIn("sk-", json.dumps(final, ensure_ascii=False))
+
+            result_resp = requests.get(f"{self.base_url}/api/tasks/{task_id}/result", timeout=30)
+            self.assertEqual(result_resp.status_code, 200)
+            files = self._extract_subtitle_texts(result_resp)
+            srt_files = {k: v for k, v in files.items() if k.lower().endswith(".srt")}
+            self.assertGreaterEqual(len(srt_files), 3, f"应包含原文/译文/双语至少 3 份 SRT，实际: {list(srt_files)}")
+
+            combined = "\n".join(srt_files.values())
+            self.assertRegex(combined, _SRT_TIMECODE_RE)
+            self.assertRegex(combined, _CJK_RE, f"译文未包含中文字符: {combined}")
         finally:
             self._delete_task_if_possible(task_id)
 
