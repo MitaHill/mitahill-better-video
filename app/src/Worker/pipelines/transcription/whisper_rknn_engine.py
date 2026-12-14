@@ -77,17 +77,7 @@ def _parse_whisper_cpp_json(json_path: Path) -> List[Dict]:
 
 def _rknn_backend_activated(stderr_lines: List[str]) -> bool:
     joined = "\n".join(stderr_lines).lower()
-    return any(
-        marker in joined
-        for marker in (
-            "rk3588 npu",
-            "libggml-rocket",
-            "ggml_rocket",
-            "rocket: ",
-            "using rocket backend",
-            "device 0: rocket",
-        )
-    )
+    return "using rocket backend" in joined or "rk3588 npu" in joined
 
 
 class WhisperRknnEngine:
@@ -180,6 +170,7 @@ class WhisperRknnEngine:
                 text=True,
                 bufsize=1,
                 env=env,
+                cwd=str(Path(self._backend_path).parent),
             )
 
             stderr_lines: List[str] = []

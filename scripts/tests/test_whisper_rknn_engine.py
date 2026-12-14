@@ -101,15 +101,18 @@ class WhisperRknnEngineTests(unittest.TestCase):
 
             captured_env = {}
             captured_cmd = []
+            captured_cwd = []
 
             def fake_popen(cmd, **kwargs):
                 captured_cmd.extend(cmd)
                 captured_env.update(kwargs.get("env") or {})
+                captured_cwd.append(kwargs.get("cwd"))
                 out_prefix = cmd[cmd.index("-of") + 1]
                 return _FakePopen(
                     stderr_lines=[
+                        "load_backend: loaded CPU backend from /usr/local/lib/libggml-cpu.so",
                         "load_backend: loaded ROCKET backend from /usr/local/lib/libggml-rocket.so",
-                        "ggml_rocket: RK3588 NPU (rknpu 0.9.8)",
+                        "whisper_backend_init: using ROCKET backend",
                         "whisper_print_progress_callback: progress = 50%",
                         "whisper_print_progress_callback: progress = 100%",
                     ],
@@ -140,6 +143,7 @@ class WhisperRknnEngineTests(unittest.TestCase):
 
             self.assertEqual(captured_env.get("GGML_BACKEND_PATH"), str(backend_so))
             self.assertEqual(captured_env.get("ROCKET_QUANT_RESIDENT"), "auto")
+            self.assertEqual(captured_cwd, [str(backend_so.parent)])
             self.assertIn("-l", captured_cmd)
             self.assertEqual(captured_cmd[captured_cmd.index("-l") + 1], "zh")
             self.assertEqual(
