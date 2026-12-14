@@ -6,10 +6,8 @@ services:
       - systempaths=unconfined
       - apparmor=unconfined
     devices:
-      - "${RKNN_CARD_DEVICE_PATH:-/dev/dri/card1}:/dev/dri/card1"
-      - "${RKNN_VPU_RENDER_PATH:-/dev/dri/renderD128}:/dev/dri/renderD128"
-      - "${RKNN_DEVICE_PATH:-/dev/dri/renderD129}:/dev/dri/renderD129"
-      - "${RKNN_DMA_HEAP_PATH:-/dev/dma_heap/system}:/dev/dma_heap/system"
+      - "/dev/dri:/dev/dri"
+      - "/dev/dma_heap:/dev/dma_heap"
       - "${RKMPP_SERVICE_PATH:-/dev/mpp_service}:/dev/mpp_service"
       - "${RKRGA_DEVICE_PATH:-/dev/rga}:/dev/rga"
     group_add:
