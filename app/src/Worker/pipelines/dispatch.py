@@ -35,8 +35,14 @@ def process_task(task):
             logger.info("Task %s routed to transcription pipeline.", task_id)
             process_transcription_task(task)
             return
+        if category == "enhance":
+            from .enhancement import process_enhancement_task
+
+            logger.info("Task %s routed to enhancement pipeline.", task_id)
+            process_enhancement_task(task)
+            return
         if config.TRANSCRIPTION_LITE:
-            raise RuntimeError("NanoPi M6 版只支持转录任务")
+            raise RuntimeError("NanoPi M6 版只支持转录与视频超分增强任务")
         if category == "convert":
             from .conversion import process_conversion_task
 

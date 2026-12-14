@@ -20,9 +20,9 @@ const buildSegment = (label = "A") => ({
 export const useWorkbenchFormsState = () => {
   const enhanceForm = reactive({
     inputType: "Video",
-    modelName: "realesrgan-x4plus",
-    upscale: 3,
-    tile: 256,
+    modelName: TRANSCRIPTION_LITE ? "realesr-general-x4v3" : "realesrgan-x4plus",
+    upscale: TRANSCRIPTION_LITE ? 4 : 3,
+    tile: TRANSCRIPTION_LITE ? 128 : 256,
     recommendationText: "",
     denoise: 0.5,
     crf: 18,

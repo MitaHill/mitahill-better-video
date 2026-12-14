@@ -1,29 +1,15 @@
 <template>
   <div class="admin-layout">
-    <AdminLoginCard
-      v-if="!auth.token"
-      :password="adminPassword"
-      :loading="auth.loading"
-      :error="auth.error"
-      :on-login="loginAdmin"
-      @update:password="onPasswordInput"
-    />
-
-    <template v-else>
-      <div class="panel admin-card admin-toolbar">
-        <div class="status-row admin-head-row">
-          <div class="status-row" style="gap: 8px;">
-            <button class="secondary" type="button" @click="toggleSidebar">{{ sidebarOpen ? "隐藏菜单" : "显示菜单" }}</button>
-            <h2>管理</h2>
-          </div>
-          <div class="status-row" style="gap: 8px;">
-            <span class="notice">会话有效期：{{ auth.expiresAt || '-' }}</span>
-            <button class="secondary" @click="logoutAdmin">退出登录</button>
-          </div>
+    <div class="panel admin-card admin-toolbar">
+      <div class="status-row admin-head-row">
+        <div class="status-row" style="gap: 8px;">
+          <button class="secondary" type="button" @click="toggleSidebar">{{ sidebarOpen ? "隐藏菜单" : "显示菜单" }}</button>
+          <h2>管理</h2>
         </div>
       </div>
+    </div>
 
-      <div class="admin-shell" :class="{ 'sidebar-collapsed': !sidebarOpen }">
+    <div class="admin-shell" :class="{ 'sidebar-collapsed': !sidebarOpen }">
         <AdminSideDrawer
           :open="sidebarOpen"
           :query="menuSearch"
@@ -104,18 +90,6 @@
             @update:trusted-proxies="onProxyInput"
           />
 
-          <AdminPasswordForm
-            v-if="activeMenuKey === 'password'"
-            :old-password="passwordForm.oldPassword"
-            :new-password="passwordForm.newPassword"
-            :loading="passwordForm.loading"
-            :error="passwordForm.error"
-            :message="passwordForm.message"
-            :on-change-password="changeAdminPassword"
-            @update:old-password="onOldPasswordInput"
-            @update:new-password="onNewPasswordInput"
-          />
-
           <AdminTranslationSettingsForm
             v-if="activeMenuKey === 'transcribe_cfg_translation'"
             :config-data="transcriptionConfig.data || {}"
@@ -181,7 +155,6 @@
           />
         </div>
       </div>
-    </template>
   </div>
 </template>
 
@@ -196,10 +169,8 @@ import AdminDebugToolsPanel from "./AdminDebugToolsPanel.vue";
 import AdminElevenLabsSettingsForm from "./AdminElevenLabsSettingsForm.vue";
 import AdminGpuUsageChart from "./AdminGpuUsageChart.vue";
 import AdminIpTable from "./AdminIpTable.vue";
-import AdminLoginCard from "./AdminLoginCard.vue";
 import AdminLogsPanel from "./AdminLogsPanel.vue";
 import AdminOverviewCards from "./AdminOverviewCards.vue";
-import AdminPasswordForm from "./AdminPasswordForm.vue";
 import AdminProxyConfigForm from "./AdminProxyConfigForm.vue";
 import AdminSideDrawer from "./AdminSideDrawer.vue";
 import AdminTaskTable from "./AdminTaskTable.vue";

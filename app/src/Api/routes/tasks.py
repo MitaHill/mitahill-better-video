@@ -42,8 +42,6 @@ def _normalize_utc_timestamp(value):
 
 @bp.post("/api/tasks")
 def create_task():
-    if config.TRANSCRIPTION_LITE:
-        return jsonify({"error": "api endpoint not found"}), 404
     if "file" not in request.files:
         return jsonify({"error": "file is required"}), 400
     upload = request.files["file"]
@@ -66,8 +64,6 @@ def create_task():
 
 @bp.post("/api/tasks/batch")
 def create_tasks_batch():
-    if config.TRANSCRIPTION_LITE:
-        return jsonify({"error": "api endpoint not found"}), 404
     uploads = request.files.getlist("files")
     if not uploads:
         uploads = request.files.getlist("file")
@@ -129,8 +125,6 @@ def get_task(task_id):
 
 @bp.get("/api/tasks/<task_id>/preview/<kind>")
 def get_preview(task_id, kind):
-    if config.TRANSCRIPTION_LITE:
-        return jsonify({"error": "api endpoint not found"}), 404
     run_dir = OUTPUT_ROOT / f"run_{task_id}"
     if kind == "original":
         path = run_dir / "preview_original.jpg"

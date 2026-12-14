@@ -145,8 +145,8 @@ export const useWorkbenchController = () => {
     initTheme();
     initCategoryRouting();
     fetchTranscriptionRuntimeConfig();
+    fetchRecommendations();
     if (!TRANSCRIPTION_LITE) {
-      fetchRecommendations();
       if (!convertForm.watermarkTimeline.length) {
         addWatermarkSegment();
       }

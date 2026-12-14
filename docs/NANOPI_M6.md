@@ -3,6 +3,8 @@
 面向 NanoPi M6（RK3588S，16 GB，Debian 13 ARM64 + Docker Compose）的独立 ARM64 转录与翻译版本。
 
 - **本地识别（默认）**：基于 **RKNN NPU** 运行 Whisper（`whisper.cpp` + `ggml-rocket` + `rknpu-submit`），快速失败，不回退 CPU。
+- **视频/图片超分（RKNN NPU）**：基于 `librknnrt.so` 三核并行推理（零 PyTorch），支持 `realesr-general-x4v3`（FP16 推荐）与 `realesr-general-x4v3-int8`（INT8 快速），首次使用时通过 `aria2` 从 Hugging Face 按需下载并校验 SHA256；与 Whisper 共用进程级 NPU 互斥锁（`/workspace/storage/.rknn_npu.lock`）。
+- **管理中心**：本地/受信任环境免密直达，无需配置管理密码。
 - **云端识别（可选）**：支持 ElevenLabs Scribe v2。
 - **字幕翻译（可选）**：使用 OpenAI 兼容接口（默认配置指向 DeepSeek），支持 SRT / WebVTT，启用翻译后输出同时间轴的原文、译文与双语字幕。
 - **外部调用**：支持通过 `POST /api/transcriptions` 提交任务。
@@ -23,10 +25,9 @@
 
    RKNN 透传项包括：`/dev/dri/renderD129`、`/dev/dma_heap/system`、宿主机 `/lib/librknnrt.so`（只读挂载）以及 `render`/`video` 组 GID。
 
-2. 在 `/opt/better-video/` 创建权限为 `0600` 的 `.env`：
+2. 在 `/opt/better-video/` 创建权限为 `0600` 的 `.env`（按需填写云端密钥，管理页免密无需密码）：
 
    ```dotenv
-   ADMIN_INITIAL_PASSWORD=
    ELEVENLABS_API_KEY=
    DEEPSEEK_API_KEY=
    DEEPSEEK_BASE_URL=https://api.deepseek.com

@@ -62,13 +62,17 @@ class TranscriptionLiteTests(unittest.TestCase):
                 self.assertIn(error, response.json["error"])
 
         for method, endpoint in (
-            ("POST", "/api/tasks"),
-            ("POST", "/api/tasks/batch"),
             ("POST", "/api/chains"),
             ("POST", "/api/admin/debug/test-transcription-model"),
         ):
             with self.subTest(endpoint=endpoint):
                 self.assertIn(self.client.open(endpoint, method=method).status_code, (404, 405))
+
+        # 视频超分接口与免密管理页已对 NanoPi M6 开放
+        self.assertEqual(self.client.post("/api/tasks").status_code, 400)
+        self.assertEqual(self.client.post("/api/tasks/batch").status_code, 400)
+        self.assertEqual(self.client.get("/api/admin/overview").status_code, 200)
+        self.assertEqual(self.client.get("/api/admin/session").json["auth_required"], False)
 
     def test_queued_translation_uses_server_side_key_only_for_the_configured_address(self):
         base_url = "https://translation.example.com"

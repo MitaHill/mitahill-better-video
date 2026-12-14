@@ -1,22 +1,40 @@
 import logging
+import os
 from pathlib import Path
 from PIL import Image
 import numpy as np
-import torch
-from basicsr.archs.rrdbnet_arch import RRDBNet
 
-from realesrgan import RealESRGANer
-from realesrgan.archs.srvgg_arch import SRVGGNetCompact
-
-from .hat_adapter import HATUpscaler
+from app.src.Config import settings as config
 
 logger = logging.getLogger("UPSCALER")
+
+
+def _use_rknn_backend() -> bool:
+    override = str(os.getenv("BETTERVIDEO_SR_BACKEND") or "").strip().lower()
+    if override == "rknn":
+        return True
+    if override in {"pytorch", "cuda"}:
+        return False
+    return bool(config.TRANSCRIPTION_LITE)
+
 
 class Upscaler:
     def __init__(self, model_name, scale, tile, tile_pad, fp16, weights_dir, denoise_strength=None):
         logger.info(f"Initializing model {model_name} (scale: {scale}, fp16: {fp16})")
         self.model_name = model_name
+        if _use_rknn_backend():
+            from .rknn_upscaler import RKNNUpscaler
+
+            self.upsampler = RKNNUpscaler(
+                model_name=model_name,
+                tile_pad=tile_pad if tile_pad and tile_pad >= 8 else 16,
+            )
+            logger.info("RKNN NPU upscaler loaded and ready: %s", self.upsampler.model_name)
+            return
+
         if model_name == 'real-hat-gan-x4':
+            from .hat_adapter import HATUpscaler
+
             self.upsampler = HATUpscaler(
                 weights_dir / 'Real_HAT_GAN_SRx4.pth',
                 tile=tile,
@@ -24,6 +42,12 @@ class Upscaler:
             )
             logger.info("HAT model loaded and ready.")
             return
+
+        import torch
+        from basicsr.archs.rrdbnet_arch import RRDBNet
+        from realesrgan import RealESRGANer
+        from realesrgan.archs.srvgg_arch import SRVGGNetCompact
+
         model_scale = 4
         dni_weight = None
         

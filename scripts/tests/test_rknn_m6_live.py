@@ -43,22 +43,10 @@ class NanoPiM6LiveRknnWhisperTests(unittest.TestCase):
             raise unittest.SkipTest(f"测试音频不存在: {cls.audio_path}")
 
     def _admin_session(self):
-        session = requests.Session()
-        if not self.admin_password:
-            return session
-        resp = session.post(
-            f"{self.base_url}/api/admin/login",
-            json={"password": self.admin_password},
-            timeout=10,
-        )
-        self.assertEqual(resp.status_code, 200, f"管理员登录失败: {resp.text}")
-        token = (resp.json() or {}).get("token") or ""
-        if token:
-            session.headers["Authorization"] = f"Bearer {token}"
-        return session
+        return requests.Session()
 
     def _delete_task_if_possible(self, task_id: str):
-        if not task_id or not self.admin_password:
+        if not task_id:
             return
         try:
             session = self._admin_session()

@@ -150,12 +150,15 @@ try:
     SERVER_PORT = get_env_int("BETTERVIDEO_PORT", 8501) if TRANSCRIPTION_LITE else 8501
     TASK_TTL_HOURS = get_env_float("TASK_TTL_HOURS", 12.0)
     DEFAULT_UPSCALE_FACTOR = get_env_int("DEFAULT_UPSCALE_FACTOR", 0)
-    DEFAULT_MODEL_NAME = os.getenv("DEFAULT_MODEL_NAME", "realesrgan-x4plus")
-    DEFAULT_TILE_PADDING = get_env_int("DEFAULT_TILE_PADDING", 10)
+    DEFAULT_MODEL_NAME = os.getenv(
+        "DEFAULT_MODEL_NAME",
+        "realesr-general-x4v3" if TRANSCRIPTION_LITE else "realesrgan-x4plus",
+    )
+    DEFAULT_TILE_PADDING = get_env_int("DEFAULT_TILE_PADDING", 16 if TRANSCRIPTION_LITE else 10)
     DEFAULT_FP16 = get_env_bool("DEFAULT_FP16", True)
     DEFAULT_CRF = get_env_int("DEFAULT_CRF", 18)
     DEFAULT_KEEP_AUDIO = get_env_bool("DEFAULT_KEEP_AUDIO", True)
-    SEGMENT_TIME_SECONDS = get_env_int("SEGMENT_TIME_SECONDS", 300)
+    SEGMENT_TIME_SECONDS = get_env_int("SEGMENT_TIME_SECONDS", 60 if TRANSCRIPTION_LITE else 300)
     PROGRESS_FLUSH_SECONDS = get_env_float("PROGRESS_FLUSH_SECONDS", 3.0)
     EVENT_FLUSH_SECONDS = get_env_float("EVENT_FLUSH_SECONDS", PROGRESS_FLUSH_SECONDS)
     PREVIEW_EVERY_N_FRAMES = get_env_preview_stride("PREVIEW_EVERY_N_FRAMES", 5)
@@ -253,7 +256,18 @@ def initialize_context():
             except (OSError, subprocess.CalledProcessError) as exc:
                 logger.critical("NanoPi M6 版需要可执行的 %s: %s", executable, exc)
                 sys.exit(1)
-        _init_info = {"edition": "nanopi-m6"}
+        DEFAULT_SMART_TILE_SIZE = 128
+        DEFAULT_SMART_UPSCALE_FACTOR = 4
+        _init_info = {
+            "edition": "nanopi-m6",
+            "gpu_name": "RK3588S NPU",
+            "tile_size": DEFAULT_SMART_TILE_SIZE,
+            "vram_gb": None,
+            "source": "rknn",
+            "upscale": DEFAULT_SMART_UPSCALE_FACTOR,
+            "upscale_source": "rknn",
+            "enhance_output_codecs": get_available_output_codecs(),
+        }
         _initialized = True
         return _init_info
 

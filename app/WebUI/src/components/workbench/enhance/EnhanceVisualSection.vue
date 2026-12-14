@@ -18,7 +18,7 @@
         :disabled="isDisabled('upscale')"
       />
     </div>
-    <div class="field">
+    <div class="field" v-if="!TRANSCRIPTION_LITE">
       <label>切片大小：{{ enhanceForm.tile }}</label>
       <input
         v-model.number="enhanceForm.tile"
@@ -29,7 +29,7 @@
         :disabled="isDisabled('tile')"
       />
     </div>
-    <div class="field" v-if="enhanceForm.modelName.includes('general')">
+    <div class="field" v-if="!TRANSCRIPTION_LITE && enhanceForm.modelName.includes('general')">
       <label>降噪强度：{{ enhanceForm.denoise.toFixed(2) }}</label>
       <input
         v-model.number="enhanceForm.denoise"
@@ -45,6 +45,7 @@
 
 <script setup>
 import { computed } from "vue";
+import { TRANSCRIPTION_LITE } from "../../../constants/edition";
 import { useFieldPolicy } from "../../../composables/workbench/useFieldPolicy";
 
 const props = defineProps({
@@ -58,13 +59,20 @@ const props = defineProps({
   },
 });
 
-const MODEL_LABELS = Object.freeze({
-  "realesrgan-x4plus": "通用高清 / realesrgan-x4plus",
-  "realesrgan-x4plus-anime": "二次元 / realesrgan-x4plus-anime",
-  "realesr-animevideov3": "二次元视频快速 / realesr-animevideov3",
-  "realesr-general-x4v3": "通用快速 / realesr-general-x4v3",
-  "real-hat-gan-x4": "高质量真实图像 / real-hat-gan-x4",
-});
+const MODEL_LABELS = Object.freeze(
+  TRANSCRIPTION_LITE
+    ? {
+        "realesr-general-x4v3": "RKNN NPU 通用高清 FP16（推荐） / realesr-general-x4v3",
+        "realesr-general-x4v3-int8": "RKNN NPU 通用快速 INT8 / realesr-general-x4v3-int8",
+      }
+    : {
+        "realesrgan-x4plus": "通用高清 / realesrgan-x4plus",
+        "realesrgan-x4plus-anime": "二次元 / realesrgan-x4plus-anime",
+        "realesr-animevideov3": "二次元视频快速 / realesr-animevideov3",
+        "realesr-general-x4v3": "通用快速 / realesr-general-x4v3",
+        "real-hat-gan-x4": "高质量真实图像 / real-hat-gan-x4",
+      }
+);
 
 const { isDisabled, allowed, numMin, numMax, numStep } = useFieldPolicy(props.getFieldPolicy, "enhance");
 

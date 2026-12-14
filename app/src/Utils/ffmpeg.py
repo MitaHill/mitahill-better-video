@@ -1,6 +1,7 @@
 import subprocess
 import json
 import logging
+import os
 from datetime import datetime
 from pathlib import Path
 from uuid import uuid4
@@ -205,11 +206,20 @@ def _can_use_encoder(encoder):
 
 def get_available_output_codecs():
     encoders = get_ffmpeg_encoders()
-    return [
+    gpu_codecs = [
         codec
         for codec, (gpu_encoder, _cpu_encoder) in _CODEC_ENCODERS.items()
         if gpu_encoder in encoders and _can_use_encoder(gpu_encoder)
     ]
+    if gpu_codecs:
+        return gpu_codecs
+    if os.getenv("BETTERVIDEO_TRANSCRIPTION_LITE", "").strip().lower() in {"1", "true", "yes", "on"}:
+        return [
+            codec
+            for codec, (_gpu_encoder, cpu_encoder) in _CODEC_ENCODERS.items()
+            if codec in {"h264", "h265"} and cpu_encoder in encoders and _can_use_encoder(cpu_encoder)
+        ]
+    return []
 
 
 def normalize_output_codec(value):

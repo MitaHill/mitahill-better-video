@@ -4,12 +4,7 @@ from app.src.Config import settings as config
 from app.src.Database import admin as db_admin
 from app.src.Database import gpu_metrics as db_gpu
 
-from ..services.admin_auth import (
-    change_password,
-    get_admin_session,
-    login,
-    parse_admin_token,
-)
+from ..services.admin_auth import get_admin_session
 from ..services.admin_stats import build_overview
 from ..services.real_ip import (
     get_trusted_proxies_raw,
@@ -19,66 +14,18 @@ from ..services.real_ip import (
 bp = Blueprint("api_admin", __name__)
 
 
-@bp.post("/api/admin/login")
-def admin_login():
-    payload = request.get_json(silent=True) or {}
-    password = payload.get("password", "")
-    if not password:
-        return jsonify({"error": "请输入管理密码。", "error_code": "missing_password"}), 400
-    client_ip = resolve_request_client_ip(request)
-    user_agent = request.headers.get("User-Agent", "")
-    session, err = login(password, client_ip, user_agent)
-    if err:
-        if err == "invalid password":
-            return jsonify({"error": "管理密码错误，请重新输入。", "error_code": "invalid_password"}), 401
-        return jsonify({"error": err, "error_code": "login_failed"}), 401
-    return jsonify(
-        {
-            "token": session["token"],
-            "session_id": session["session_id"],
-            "expires_at": session["expires_at"],
-        }
-    )
-
-
 @bp.get("/api/admin/session")
 def admin_session():
-    session, err = get_admin_session(request)
-    if err:
-        return jsonify({"error": err}), 401
+    session, _err = get_admin_session(request)
     return jsonify(
         {
             "ok": True,
+            "auth_required": False,
             "session_id": session.get("session_id"),
             "expires_at": session.get("expires_at"),
-            "client_ip": session.get("client_ip"),
+            "client_ip": resolve_request_client_ip(request),
         }
     )
-
-
-@bp.post("/api/admin/logout")
-def admin_logout():
-    token = parse_admin_token(request)
-    if not token:
-        return jsonify({"error": "missing admin token"}), 401
-    db_admin.delete_session_by_token(token)
-    return jsonify({"ok": True})
-
-
-@bp.post("/api/admin/password")
-def admin_change_password():
-    _session, err = get_admin_session(request)
-    if err:
-        return jsonify({"error": err}), 401
-    payload = request.get_json(silent=True) or {}
-    old_password = payload.get("old_password", "")
-    new_password = payload.get("new_password", "")
-    if not old_password or not new_password:
-        return jsonify({"error": "old_password and new_password are required"}), 400
-    err = change_password(old_password, new_password)
-    if err:
-        return jsonify({"error": err}), 400
-    return jsonify({"ok": True, "message": "password updated, please login again"})
 
 
 @bp.get("/api/admin/overview")

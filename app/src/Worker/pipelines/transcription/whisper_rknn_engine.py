@@ -10,6 +10,7 @@ from typing import Callable, Dict, List, Optional
 
 from app.src.Config import settings as config
 from app.src.Data.transcription_models import RKNN_WHISPER_MODELS, get_default_whisper_model_id
+from app.src.Services.rknn_lock import rknn_npu_lock
 from app.src.Services.rknn_probe import require_rknn_environment
 
 _WHISPER_ROOT = Path("/workspace/storage/models/transcription/whisper")
@@ -166,30 +167,31 @@ class WhisperRknnEngine:
             stdout_path = work_dir / "whisper_stdout.log"
             stderr_lines: List[str] = []
             # stdout 重定向到临时文件，避免长视频识别时 stdout 写满管道缓冲区导致与 stderr 读取互相阻塞死锁
-            with stdout_path.open("w+", encoding="utf-8", errors="replace") as stdout_file:
-                proc = subprocess.Popen(
-                    cmd,
-                    stdout=stdout_file,
-                    stderr=subprocess.PIPE,
-                    text=True,
-                    bufsize=1,
-                    env=env,
-                    cwd=str(Path(self._backend_path).parent),
-                )
+            with rknn_npu_lock(f"whisper:{task_id or model_file.stem}"):
+                with stdout_path.open("w+", encoding="utf-8", errors="replace") as stdout_file:
+                    proc = subprocess.Popen(
+                        cmd,
+                        stdout=stdout_file,
+                        stderr=subprocess.PIPE,
+                        text=True,
+                        bufsize=1,
+                        env=env,
+                        cwd=str(Path(self._backend_path).parent),
+                    )
 
-                try:
-                    for line in proc.stderr or []:
-                        text = line.rstrip("\r\n")
-                        if text:
-                            stderr_lines.append(text)
-                        match = _PROGRESS_RE.search(text)
-                        if match and progress_callback:
-                            pct = max(0.0, min(100.0, float(match.group(1))))
-                            progress_callback(duration * (pct / 100.0), duration)
-                    code = proc.wait()
-                finally:
-                    if proc.stderr:
-                        proc.stderr.close()
+                    try:
+                        for line in proc.stderr or []:
+                            text = line.rstrip("\r\n")
+                            if text:
+                                stderr_lines.append(text)
+                            match = _PROGRESS_RE.search(text)
+                            if match and progress_callback:
+                                pct = max(0.0, min(100.0, float(match.group(1))))
+                                progress_callback(duration * (pct / 100.0), duration)
+                        code = proc.wait()
+                    finally:
+                        if proc.stderr:
+                            proc.stderr.close()
 
             if code != 0:
                 stdout_text = stdout_path.read_text(encoding="utf-8", errors="replace") if stdout_path.is_file() else ""

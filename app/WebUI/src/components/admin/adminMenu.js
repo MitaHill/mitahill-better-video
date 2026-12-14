@@ -36,21 +36,6 @@ export const menuTree = Object.freeze([
       },
     ]),
   },
-  {
-    key: "system",
-    label: "系统设置",
-    keywords: "security password 安全 密码",
-    children: Object.freeze([
-      {
-        key: "security",
-        label: "安全",
-        keywords: "password security 密码 安全",
-        children: Object.freeze([
-          { key: "password", label: "修改管理密码", keywords: "password security 密码 安全" },
-        ]),
-      },
-    ]),
-  },
 ]);
 
 const fuzzyIncludes = (text, query) => {
