@@ -2,6 +2,7 @@ from flask import Blueprint, current_app, jsonify
 
 from app.src.Config import settings as config
 from app.src.Database import core as db
+from app.src.Services.rknn_probe import probe_rknn_environment
 
 bp = Blueprint("api_health", __name__)
 
@@ -20,6 +21,12 @@ def health():
     if worker_service is not None:
         worker_status = worker_service.status()
     return jsonify({"status": "ok", "db": db_status, "worker": worker_status})
+
+
+@bp.get("/api/health/rknn")
+def health_rknn():
+    result = probe_rknn_environment()
+    return jsonify(result), (200 if result["ok"] else 503)
 
 
 @bp.get("/api/config/recommendations")

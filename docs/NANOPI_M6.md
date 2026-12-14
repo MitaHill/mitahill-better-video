@@ -27,4 +27,17 @@
 4. 在 Mac 用 `ssh -N -L 8501:127.0.0.1:8501 workbox` 转发，再打开 [BetterVideo](http://127.0.0.1:8501)。
 5. 上传带语音的音频或视频，选择 SRT 或 VTT。需要译文时选择目标语言。任务完成后下载字幕并检查时间码。外部流程也可通过 `POST /api/transcriptions` 提交任务。
 
+## RKNN NPU 透传与最小自检
+
+NanoPi M6 的本地 Whisper 仅基于 RKNN NPU 运行（快速失败，不回退 CPU）。在 M6 宿主机部署时，需合并 `deploy/compose/docker-compose.nanopi-m6-rknn.yml` 的设备与动态库映射（透传 `/dev/dri/renderD129`、`/dev/dma_heap/system`、宿主机 `/lib/librknnrt.so` 及 `render`/`video` 组 GID）。
+
+部署后可用内置最小测试程序验证容器内 RKNN 配置是否就绪：
+
+```bash
+docker compose exec transcription-lite python -m app.src.Services.rknn_probe
+curl -i http://127.0.0.1:8501/api/health/rknn
+```
+
+全部检查通过时 CLI 返回 `0`、接口返回 HTTP `200`；任一设备、权限或 `librknnrt.so` 缺失时立即失败（退出码 `1` / HTTP `503`）。
+
 任务记录和字幕文件保存在独立的 Docker 数据卷。提交入口沿用 BetterVideo 工作台的访问方式。若把监听地址从回环改成局域网地址，由能访问该端口的人提交的任务会使用已配置的云端额度。
