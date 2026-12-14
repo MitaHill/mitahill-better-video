@@ -60,8 +60,9 @@ RUN cmake -S rknpu-submit -B build-rknpu \
       -DWHISPER_BUILD_EXAMPLES=ON \
       -DCMAKE_INSTALL_PREFIX=/opt/rknn-whisper && \
     cmake --build whisper.cpp/build --target whisper-cli -j"$(nproc)" && \
-    cmake --install whisper.cpp/build --prefix /opt/rknn-whisper && \
+    install -d /opt/rknn-whisper/bin /opt/rknn-whisper/lib && \
     install -m 0755 whisper.cpp/build/bin/whisper-cli /opt/rknn-whisper/bin/whisper-cli && \
+    cp -a whisper.cpp/build/bin/lib*.so* /opt/rknn-whisper/lib/ && \
     cmake -S ggml-rocket -B build-ggml-rocket \
       -DCMAKE_BUILD_TYPE=Release \
       -DGGML_ROCKET_DL=ON \
