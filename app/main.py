@@ -15,7 +15,7 @@ from app.src.Config.logging_setup import configure_logging
 from app.src.Utils.banner import print_banner
 from app.src.Services.gpu_sampler_service import GpuSamplerService
 from app.src.Services.worker_service import WorkerService
-from flask_socketio import SocketIO, join_room
+from flask_socketio import SocketIO, join_room, leave_room
 from app.src.Api.services.admin import get_transcription_config
 from app.src.Api.services.batch_tasks import get_batch_status
 
@@ -51,11 +51,7 @@ def main():
     worker_service = _build_worker_service()
     worker_service.start()
     logger.info("Worker status: %s", worker_service.status())
-    gpu_sampler_service = None
-    if not config.TRANSCRIPTION_LITE:
-        gpu_sampler_service = _build_gpu_sampler_service()
-        gpu_sampler_service.start()
-        logger.info("GPU sampler status: %s", gpu_sampler_service.status())
+    gpu_sampler_service = _build_gpu_sampler_service()
 
     def shutdown_handler(*_args):
         logger.info("Shutting down services...")
@@ -70,6 +66,28 @@ def main():
     app = create_app(worker_service)
     socketio = SocketIO(app, cors_allowed_origins="*", async_mode="eventlet")
     app.extensions["socketio"] = socketio
+
+    def _emit_accelerator_sample(rows, collected_at):
+        socketio.emit(
+            "accelerator_sample",
+            {
+                "ts": collected_at,
+                "rows": rows,
+            },
+            to="admin_metrics",
+        )
+
+    gpu_sampler_service.set_on_sample(_emit_accelerator_sample)
+    gpu_sampler_service.start()
+    logger.info("Accelerator sampler status: %s", gpu_sampler_service.status())
+
+    @socketio.on("join_admin_metrics")
+    def on_join_admin_metrics():
+        join_room("admin_metrics")
+
+    @socketio.on("leave_admin_metrics")
+    def on_leave_admin_metrics():
+        leave_room("admin_metrics")
 
     @socketio.on("join")
     def on_join(data):

@@ -117,15 +117,19 @@ def get_gpu_utilization():
             text=True,
         )
         lines = [ln for ln in result.stdout.splitlines() if ln.strip() and not ln.strip().startswith("#")]
-        if not lines:
-            return None
-        last = lines[-1].split()
-        numeric = [int(n) for n in last if n.isdigit()]
-        if len(numeric) >= 2:
-            return max(numeric[1:4]) if len(numeric) >= 4 else max(numeric[1:])
+        if lines:
+            last = lines[-1].split()
+            numeric = [int(n) for n in last if n.isdigit()]
+            if len(numeric) >= 2:
+                return max(numeric[1:4]) if len(numeric) >= 4 else max(numeric[1:])
     except Exception:
         pass
-    return None
+    try:
+        from app.src.Services.gpu_sampler_service import read_rknn_npu_utilization
+
+        return read_rknn_npu_utilization()
+    except Exception:
+        return None
 
 
 _CODEC_ENCODERS = {

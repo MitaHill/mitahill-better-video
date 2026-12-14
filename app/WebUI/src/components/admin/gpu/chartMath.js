@@ -34,10 +34,17 @@ const toPoints = (samples, valueGetter, span) =>
 
 const round1 = (value) => toNum(value, 0).toFixed(1);
 
-const formatDeviceLabel = (gpuName, totalMb) => {
+const formatDeviceLabel = (gpuName, totalMb, temperatureC = 0) => {
   const name = String(gpuName || "GPU").trim() || "GPU";
   const totalGiB = toNum(totalMb, 0) / 1024;
-  return `${name} · ${totalGiB.toFixed(1)} GB`;
+  if (totalGiB > 0) {
+    return `${name} · ${totalGiB.toFixed(1)} GB`;
+  }
+  const temp = toNum(temperatureC, 0);
+  if (temp > 0) {
+    return `${name} · ${temp.toFixed(1)}°C`;
+  }
+  return name;
 };
 
 export const buildGpuChartData = (series) => {
@@ -47,18 +54,20 @@ export const buildGpuChartData = (series) => {
 
   const lines = [];
   const deviceInfos = [];
+  const allNpuCores =
+    rows.length > 1 && rows.every((item) => String(item?.gpu_name || "").trim().startsWith("NPU Core"));
+
   for (let index = 0; index < rows.length; index += 1) {
     const item = rows[index] || {};
     const samples = Array.isArray(item.samples) ? item.samples : [];
     const gpuName = String(item.gpu_name || "").trim() || "GPU";
 
     const gpuValues = samples.map((sample) => toNum(sample?.utilization_gpu, 0));
-    const vramValues = samples.map((sample) => {
-      const used = toNum(sample?.memory_used_mb, 0);
-      const total = toNum(sample?.memory_total_mb, 0);
-      if (total <= 0) return 0;
-      return Math.max(0, Math.min(100, (used / total) * 100));
-    });
+    const latestSample = samples.length ? samples[samples.length - 1] : {};
+    const totalMb =
+      toNum(latestSample?.memory_total_mb, 0) ||
+      Math.max(0, ...samples.map((sample) => toNum(sample?.memory_total_mb, 0)));
+    const latestTemp = toNum(latestSample?.temperature_c, 0);
 
     const gpuKey = `${gpuName}-gpu-${index}`;
     const vramKey = `${gpuName}-vram-${index}`;
@@ -73,32 +82,48 @@ export const buildGpuChartData = (series) => {
       kind: "gpu",
     });
 
-    lines.push({
-      key: vramKey,
-      color: VRAM_LINE_COLORS[index % VRAM_LINE_COLORS.length],
-      points: toPoints(
-        samples,
-        (sample) => {
-          const used = toNum(sample?.memory_used_mb, 0);
-          const total = toNum(sample?.memory_total_mb, 0);
-          if (total <= 0) return 0;
-          return Math.max(0, Math.min(100, (used / total) * 100));
-        },
-        span
-      ),
-      label: `${gpuName} 显存占用率`,
-      latest: vramValues.length ? round1(vramValues[vramValues.length - 1]) : "0.0",
-      peak: vramValues.length ? round1(Math.max(...vramValues)) : "0.0",
-      kind: "vram",
-    });
+    if (totalMb > 0) {
+      const vramValues = samples.map((sample) => {
+        const used = toNum(sample?.memory_used_mb, 0);
+        const total = toNum(sample?.memory_total_mb, 0);
+        if (total <= 0) return 0;
+        return Math.max(0, Math.min(100, (used / total) * 100));
+      });
 
-    const latestSample = samples.length ? samples[samples.length - 1] : {};
-    const totalMb =
-      toNum(latestSample?.memory_total_mb, 0) ||
-      Math.max(0, ...samples.map((sample) => toNum(sample?.memory_total_mb, 0)));
+      lines.push({
+        key: vramKey,
+        color: VRAM_LINE_COLORS[index % VRAM_LINE_COLORS.length],
+        points: toPoints(
+          samples,
+          (sample) => {
+            const used = toNum(sample?.memory_used_mb, 0);
+            const total = toNum(sample?.memory_total_mb, 0);
+            if (total <= 0) return 0;
+            return Math.max(0, Math.min(100, (used / total) * 100));
+          },
+          span
+        ),
+        label: `${gpuName} 显存占用率`,
+        latest: vramValues.length ? round1(vramValues[vramValues.length - 1]) : "0.0",
+        peak: vramValues.length ? round1(Math.max(...vramValues)) : "0.0",
+        kind: "vram",
+      });
+    }
+
+    if (!allNpuCores) {
+      deviceInfos.push({
+        key: `device-${index}`,
+        label: formatDeviceLabel(gpuName, totalMb, latestTemp),
+      });
+    }
+  }
+
+  if (allNpuCores) {
+    const firstSamples = Array.isArray(rows[0]?.samples) ? rows[0].samples : [];
+    const latestTemp = firstSamples.length ? toNum(firstSamples[firstSamples.length - 1]?.temperature_c, 0) : 0;
     deviceInfos.push({
-      key: `device-${index}`,
-      label: formatDeviceLabel(gpuName, totalMb),
+      key: "device-rknpu",
+      label: formatDeviceLabel(`RK3588 NPU（${rows.length} 核）`, 0, latestTemp),
     });
   }
 

@@ -119,5 +119,45 @@ class RknnUpscalerTilingTests(unittest.TestCase):
                     up.close()
 
 
+class RknnNpuMetricsTests(unittest.TestCase):
+    def test_parse_debug_and_devfreq_loads(self):
+        from app.src.Services import gpu_sampler_service as sampler
+
+        rows = sampler.parse_rknpu_debug_load("NPU load:  Core0: 68%, Core1: 72%, Core2: 60%,\n", temperature_c=78.5)
+        self.assertEqual(len(rows), 3)
+        self.assertEqual([r["gpu_name"] for r in rows], ["NPU Core 0", "NPU Core 1", "NPU Core 2"])
+        self.assertEqual([r["utilization_gpu"] for r in rows], [68.0, 72.0, 60.0])
+        self.assertEqual(rows[0]["temperature_c"], 78.5)
+
+        fallback = sampler.parse_rknpu_devfreq_load("85@800000000Hz\n", temperature_c=71.0)
+        self.assertEqual(len(fallback), 1)
+        self.assertEqual(fallback[0]["gpu_name"], "RK3588 NPU")
+        self.assertEqual(fallback[0]["utilization_gpu"], 85.0)
+
+    def test_read_rknn_npu_rows_prefers_debugfs_then_devfreq(self):
+        from app.src.Services import gpu_sampler_service as sampler
+
+        with tempfile.TemporaryDirectory() as tmp:
+            debug_file = Path(tmp) / "debug_load"
+            devfreq_file = Path(tmp) / "devfreq_load"
+            devfreq_file.write_text("100@800000000Hz\n", encoding="utf-8")
+
+            with patch.object(sampler, "_read_npu_temperature_c", return_value=75.0):
+                rows_fallback = sampler.read_rknn_npu_rows(
+                    debug_load_path=debug_file,
+                    devfreq_load_path=devfreq_file,
+                )
+                self.assertEqual(len(rows_fallback), 1)
+                self.assertEqual(rows_fallback[0]["gpu_name"], "RK3588 NPU")
+
+                debug_file.write_text("NPU load:  Core0: 50%, Core1: 55%, Core2: 45%,\n", encoding="utf-8")
+                rows_debug = sampler.read_rknn_npu_rows(
+                    debug_load_path=debug_file,
+                    devfreq_load_path=devfreq_file,
+                )
+                self.assertEqual(len(rows_debug), 3)
+                self.assertEqual(rows_debug[1]["utilization_gpu"], 55.0)
+
+
 if __name__ == "__main__":
     unittest.main()

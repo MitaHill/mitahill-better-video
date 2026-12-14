@@ -1,7 +1,7 @@
 <template>
   <div class="panel admin-card">
     <div class="status-row admin-head-row">
-      <h2>GPU 使用率统计</h2>
+      <h2>{{ chartTitle }}</h2>
       <div class="status-row" style="gap: 8px;">
         <select :value="rangeSeconds" :disabled="loading" @change="onSelectRange">
           <option v-for="item in rangeOptions" :key="item.value" :value="item.value">{{ item.label }}</option>
@@ -13,7 +13,7 @@
     </div>
 
     <AdminGpuChartSvg :lines="chartData.lines" :device-infos="chartData.deviceInfos" />
-    <AdminGpuChartLegend :lines="chartData.lines" :loading="loading" />
+    <AdminGpuChartLegend :lines="chartData.lines" :loading="loading" :device-kind="deviceKind" />
 
     <p v-if="error" class="notice" style="color: var(--accent-2); margin-top: 8px;">{{ error }}</p>
   </div>
@@ -22,6 +22,7 @@
 <script setup>
 import { computed } from "vue";
 
+import { TRANSCRIPTION_LITE } from "../../constants/workbench";
 import AdminGpuChartLegend from "./gpu/AdminGpuChartLegend.vue";
 import AdminGpuChartSvg from "./gpu/AdminGpuChartSvg.vue";
 import { GPU_RANGE_OPTIONS, buildGpuChartData } from "./gpu/chartMath";
@@ -54,6 +55,8 @@ const props = defineProps({
 });
 
 const rangeOptions = GPU_RANGE_OPTIONS;
+const deviceKind = computed(() => (TRANSCRIPTION_LITE ? "NPU" : "GPU"));
+const chartTitle = computed(() => `${deviceKind.value} 使用率统计`);
 const chartData = computed(() => buildGpuChartData(props.series));
 
 const onSelectRange = (event) => {

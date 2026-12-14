@@ -265,6 +265,62 @@ export const useWorkbenchAdmin = ({ parseJsonSafe }) => {
     }
   };
 
+  const appendAcceleratorSample = (payload) => {
+    const rows = Array.isArray(payload?.rows) ? payload.rows : [];
+    if (!rows.length) return;
+    const ts = String(payload?.ts || new Date().toISOString());
+    const rangeSec = Math.max(10, Number(gpuUsage.rangeSeconds || 60));
+    const maxPoints = Math.min(3600, Math.max(rangeSec + 5, 60));
+    const parsedTs = Date.parse(ts);
+    const cutoffMs = Number.isFinite(parsedTs) ? parsedTs - rangeSec * 1000 : null;
+
+    const byIndex = new Map();
+    for (const item of Array.isArray(gpuUsage.series) ? gpuUsage.series : []) {
+      const idx = Number(item?.gpu_index || 0);
+      byIndex.set(idx, {
+        gpu_index: idx,
+        gpu_name: String(item?.gpu_name || ""),
+        samples: Array.isArray(item?.samples) ? item.samples.slice() : [],
+      });
+    }
+
+    for (const row of rows) {
+      const idx = Number(row?.gpu_index || 0);
+      let entry = byIndex.get(idx);
+      if (!entry) {
+        entry = {
+          gpu_index: idx,
+          gpu_name: String(row?.gpu_name || ""),
+          samples: [],
+        };
+        byIndex.set(idx, entry);
+      } else if (row?.gpu_name) {
+        entry.gpu_name = String(row.gpu_name);
+      }
+
+      entry.samples.push({
+        ts,
+        utilization_gpu: Number(row?.utilization_gpu || 0),
+        utilization_mem: Number(row?.utilization_mem || 0),
+        memory_used_mb: Number(row?.memory_used_mb || 0),
+        memory_total_mb: Number(row?.memory_total_mb || 0),
+        temperature_c: Number(row?.temperature_c || 0),
+      });
+
+      if (cutoffMs !== null) {
+        entry.samples = entry.samples.filter((sample) => {
+          const sampleMs = Date.parse(String(sample?.ts || ""));
+          return !Number.isFinite(sampleMs) || sampleMs >= cutoffMs;
+        });
+      }
+      if (entry.samples.length > maxPoints) {
+        entry.samples = entry.samples.slice(entry.samples.length - maxPoints);
+      }
+    }
+
+    gpuUsage.series = Array.from(byIndex.values()).sort((a, b) => a.gpu_index - b.gpu_index);
+  };
+
   const fetchRealIpConfig = async () => {
     if (!auth.token) return;
     proxyConfig.error = "";
@@ -783,6 +839,7 @@ export const useWorkbenchAdmin = ({ parseJsonSafe }) => {
     deleteTaskById,
     deleteBatchById,
     fetchGpuUsage,
+    appendAcceleratorSample,
     fetchRealIpConfig,
     updateRealIpConfig,
     changeAdminPassword,

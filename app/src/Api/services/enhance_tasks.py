@@ -27,10 +27,20 @@ def create_enhance_task(
     size_mb = input_path.stat().st_size / (1024 * 1024)
     input_type = params["input_type"]
 
+    image_error = None
     if input_type == "Video":
         info = ffprobe_info(input_path)
     else:
         info = {"width": 0, "height": 0, "fps": 0, "duration": 0, "video_codec": None, "audio_codec": None}
+        try:
+            from PIL import Image
+
+            with Image.open(input_path) as img:
+                img.verify()
+            with Image.open(input_path) as img:
+                info["width"], info["height"] = img.size
+        except Exception:
+            image_error = "当前输入类型为「图片」，但上传的文件不是有效图片；若为视频请切换输入类型为「视频」。"
 
     video_info = {
         "size_mb": round(size_mb, 2),
@@ -53,6 +63,10 @@ def create_enhance_task(
     }
 
     db.create_task(task_id, client_ip, task_params, video_info, task_category="enhance")
+
+    if input_type == "Image" and image_error:
+        db.update_task_status(task_id, "FAILED", progress=0, message=image_error)
+        return task_id, image_error
 
     if input_type == "Video":
         video_codec = (video_info.get("video_codec") or "").lower()

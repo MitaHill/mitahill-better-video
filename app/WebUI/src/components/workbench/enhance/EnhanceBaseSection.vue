@@ -9,7 +9,7 @@
     </div>
     <div class="field" v-if="showSourcePicker">
       <label>上传文件（支持批量）</label>
-      <input ref="fileInput" class="file-input-hidden" type="file" multiple @change="onEnhanceFileChange" />
+      <input ref="fileInput" class="file-input-hidden" type="file" :accept="fileAccept" multiple @change="onEnhanceFileChange" />
       <div class="file-picker-row">
         <button type="button" class="secondary" @click="openFilePicker">
           {{ selectedFileCount ? "重新选择文件" : "选择文件" }}
@@ -58,6 +58,11 @@ const openFilePicker = () => {
 
 const selectedFiles = computed(() => (Array.isArray(props.enhanceForm?.files) ? props.enhanceForm.files : []));
 const selectedFileCount = computed(() => selectedFiles.value.length);
+const fileAccept = computed(() => {
+  if (props.enhanceForm?.inputType === "Image") return "image/*";
+  if (props.enhanceForm?.inputType === "Video") return "video/*,.mkv,.ts,.mpeg,.mpg,.m4v";
+  return "video/*,image/*";
+});
 
 const inputTypeOptions = computed(() =>
   allowed("inputType", ["Video", "Image"]).map((value) => ({

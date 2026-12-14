@@ -26,7 +26,7 @@
         <strong>{{ unitText }}</strong>
       </div>
       <div class="status-live-card">
-        <div class="status-live-label">GPU</div>
+        <div class="status-live-label">{{ acceleratorLabel }}</div>
         <strong>{{ gpuText }}</strong>
       </div>
     </div>
@@ -43,6 +43,7 @@
 
 <script setup>
 import { computed } from "vue";
+import { TRANSCRIPTION_LITE } from "../../../constants/workbench";
 import { resolveStageLabel } from "../../../composables/workbench/statusViewBuilders";
 
 const props = defineProps({
@@ -89,6 +90,8 @@ const unitText = computed(() => {
   if (!total) return "-";
   return `${label || "进度"} ${done}/${total}`;
 });
+
+const acceleratorLabel = computed(() => (TRANSCRIPTION_LITE ? "NPU" : "GPU"));
 
 const gpuText = computed(() => {
   if (props.live.gpu === null || props.live.gpu === undefined || props.live.gpu === "") {

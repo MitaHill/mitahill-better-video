@@ -11,6 +11,20 @@ const probeMedia = async (file, parseJsonSafe) => {
   return parseJsonSafe(res);
 };
 
+const VIDEO_EXTS = new Set(["mp4", "mov", "mkv", "avi", "webm", "m4v", "ts", "mpg", "mpeg", "flv", "wmv"]);
+const IMAGE_EXTS = new Set(["jpg", "jpeg", "png", "webp", "bmp", "tif", "tiff", "gif"]);
+
+const detectEnhanceFileKind = (file) => {
+  const mime = String(file?.type || "").toLowerCase();
+  if (mime.startsWith("video/")) return "Video";
+  if (mime.startsWith("image/")) return "Image";
+  const name = String(file?.name || "").toLowerCase();
+  const ext = name.includes(".") ? name.split(".").pop() : "";
+  if (VIDEO_EXTS.has(ext)) return "Video";
+  if (IMAGE_EXTS.has(ext)) return "Image";
+  return "";
+};
+
 export const useWorkbenchUploads = ({
   enhanceForm,
   convertForm,
@@ -31,6 +45,12 @@ export const useWorkbenchUploads = ({
       return;
     }
     enhanceForm.files = files;
+    if (files.length) {
+      const kinds = new Set(files.map(detectEnhanceFileKind).filter(Boolean));
+      if (kinds.size === 1) {
+        enhanceForm.inputType = Array.from(kinds)[0];
+      }
+    }
     if (typeof enforceCategory === "function") {
       enforceCategory("enhance");
     }

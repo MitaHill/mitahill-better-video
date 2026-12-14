@@ -14,3 +14,4 @@ services:
       - "${RKNN_VIDEO_GID:-44}"
     volumes:
       - "${RKNN_HOST_LIBRARY:-/lib/librknnrt.so}:/usr/lib/aarch64-linux-gnu/librknnrt.so:ro"
+      - "/sys/kernel/debug/rknpu:/sys/kernel/debug/rknpu:ro"

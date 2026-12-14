@@ -51,7 +51,7 @@
           </div>
 
           <AdminGpuUsageChart
-            v-if="!TRANSCRIPTION_LITE && activeMenuKey === 'overview'"
+            v-if="activeMenuKey === 'overview'"
             :series="gpuUsage.series"
             :loading="gpuUsage.loading"
             :error="gpuUsage.error"
@@ -161,6 +161,7 @@
 <script setup>
 import { TRANSCRIPTION_LITE } from "../../constants/edition";
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
+import { io } from "socket.io-client";
 
 import { useWorkbenchAdmin } from "../../composables/workbench/useWorkbenchAdmin";
 import { parseJsonSafe } from "../../composables/workbench/utils";
@@ -205,6 +206,7 @@ const {
   deleteTaskById,
   deleteBatchById,
   fetchGpuUsage,
+  appendAcceleratorSample,
   fetchRealIpConfig,
   updateRealIpConfig,
   changeAdminPassword,
@@ -229,6 +231,44 @@ const activeMenuKey = ref("overview");
 const filteredMenuTree = computed(() => filterMenuTree(menuSearch.value));
 
 let timer = null;
+let metricsSocket = null;
+let metricsSocketConnected = false;
+
+const stopMetricsSocket = () => {
+  if (!metricsSocket) return;
+  try {
+    metricsSocket.emit("leave_admin_metrics");
+    metricsSocket.close();
+  } catch {
+    // ignore
+  }
+  metricsSocket = null;
+  metricsSocketConnected = false;
+};
+
+const syncMetricsSocket = () => {
+  const shouldConnect = Boolean(props.active && auth.token && activeMenuKey.value === "overview");
+  if (!shouldConnect) {
+    stopMetricsSocket();
+    return;
+  }
+  if (metricsSocket) return;
+  metricsSocket = io({
+    reconnectionAttempts: 5,
+    reconnectionDelay: 5000,
+    timeout: 10000,
+  });
+  metricsSocket.on("connect", () => {
+    metricsSocketConnected = true;
+    metricsSocket?.emit("join_admin_metrics");
+  });
+  metricsSocket.on("disconnect", () => {
+    metricsSocketConnected = false;
+  });
+  metricsSocket.on("accelerator_sample", (payload) => {
+    appendAcceleratorSample(payload);
+  });
+};
 
 const stopTimer = () => {
   if (!timer) return;
@@ -239,7 +279,7 @@ const stopTimer = () => {
 const needOverviewRefresh = () => ["overview", "tasks", "ips"].includes(activeMenuKey.value);
 const needModelDownloadRefresh = () => activeMenuKey.value === "transcribe_cfg_catalog";
 const needLogsRefresh = () => activeMenuKey.value === "logs_warn";
-const needGpuUsageRefresh = () => !TRANSCRIPTION_LITE && activeMenuKey.value === "overview";
+const needGpuUsageRefresh = () => activeMenuKey.value === "overview";
 
 const startTimer = () => {
   stopTimer();
@@ -248,7 +288,7 @@ const startTimer = () => {
     if (needOverviewRefresh()) {
       fetchOverview();
     }
-    if (needGpuUsageRefresh()) {
+    if (needGpuUsageRefresh() && !metricsSocketConnected) {
       fetchGpuUsage(gpuUsage.rangeSeconds || 60);
     }
     if (needModelDownloadRefresh()) {
@@ -434,12 +474,14 @@ watch(
   async (isActive) => {
     if (!isActive) {
       stopTimer();
+      stopMetricsSocket();
       return;
     }
     if (auth.token) {
       await loadByMenuKey(activeMenuKey.value);
     }
     startTimer();
+    syncMetricsSocket();
   }
 );
 
@@ -450,10 +492,12 @@ watch(
       await loadByMenuKey(activeMenuKey.value);
     }
     startTimer();
+    syncMetricsSocket();
   }
 );
 
 watch(activeMenuKey, async (nextKey) => {
+  syncMetricsSocket();
   if (!auth.token || !props.active) return;
   await loadByMenuKey(nextKey);
 });
@@ -464,9 +508,11 @@ onMounted(async () => {
     await loadByMenuKey(activeMenuKey.value);
   }
   startTimer();
+  syncMetricsSocket();
 });
 
 onUnmounted(() => {
   stopTimer();
+  stopMetricsSocket();
 });
 </script>

@@ -138,6 +138,23 @@ def get_current_gpu_usage(max_age_seconds: int = 5) -> Dict:
     if rows:
         latest_ts = rows[0].get("collected_at")
         same_moment = [row for row in rows if row.get("collected_at") == latest_ts]
+        is_npu_cores = len(same_moment) > 1 and all(
+            str(row.get("gpu_name") or "").startswith("NPU Core") for row in same_moment
+        )
+        if is_npu_cores:
+            avg_util = sum(float(row.get("utilization_gpu") or 0.0) for row in same_moment) / len(same_moment)
+            top = same_moment[0]
+            return {
+                "source": "sampler",
+                "collected_at": _isoish(latest_ts),
+                "gpu_index": 0,
+                "gpu_name": "RK3588 NPU",
+                "utilization_gpu": round(avg_util, 1),
+                "utilization_mem": 0.0,
+                "memory_used_mb": 0.0,
+                "memory_total_mb": 0.0,
+                "temperature_c": float(top.get("temperature_c") or 0.0),
+            }
         # 多卡时状态面板只展示一个简洁数字，这里取当下最忙的那张卡。
         # 任务页的目标是“机器现在有没有在吃 GPU”，不是完整显卡面板。
         top = max(same_moment, key=lambda row: float(row.get("utilization_gpu") or 0.0))
