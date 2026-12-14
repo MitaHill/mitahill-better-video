@@ -247,9 +247,9 @@ def initialize_context():
             try:
                 subprocess.run([executable, "-version"], check=True, capture_output=True)
             except (OSError, subprocess.CalledProcessError) as exc:
-                logger.critical("转录精简版需要可执行的 %s: %s", executable, exc)
+                logger.critical("NanoPi M6 版需要可执行的 %s: %s", executable, exc)
                 sys.exit(1)
-        _init_info = {"edition": "transcription-lite"}
+        _init_info = {"edition": "nanopi-m6"}
         _initialized = True
         return _init_info
 

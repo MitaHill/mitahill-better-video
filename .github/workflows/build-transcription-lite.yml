@@ -1,4 +1,4 @@
-name: 发布转录精简版 ARM64 镜像
+name: 发布 NanoPi M6 ARM64 镜像
 
 on:
   push:

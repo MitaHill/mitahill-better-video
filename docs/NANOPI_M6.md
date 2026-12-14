@@ -1,10 +1,12 @@
-# NanoPi M6 转录精简版
+# NanoPi M6 版
 
-运行底座为 16 GB 的 NanoPi M6、Debian 13 ARM64 和 Docker Compose。BetterVideo 接收音频或视频，用 CPU FFmpeg 从视频提取音频，将音频交给 ElevenLabs Scribe v2。选择翻译时，字幕文本发往 DeepSeek 的 OpenAI 兼容接口。支持 SRT 和 WebVTT。启用翻译后，结果包含使用同一时间轴的原文、译文和双语字幕。
+这是面向 NanoPi M6 的独立 ARM64 分支版本，运行底座为 16 GB 的 NanoPi M6、Debian 13 ARM64 和 Docker Compose。BetterVideo 接收音频或视频，用 CPU FFmpeg 从视频提取音频，将音频交给 ElevenLabs Scribe v2。选择翻译时，字幕文本发往 DeepSeek 的 OpenAI 兼容接口。支持 SRT 和 WebVTT。启用翻译后，结果包含使用同一时间轴的原文、译文和双语字幕。
 
 ## 构建与发布
 
-`build-transcription-lite.yml` 在精简版分支上运行。GitHub Actions 使用原生 ARM64 Runner 构建、测试和启动 Compose 验证。通过后发布到 Docker Hub 的 `kindmitaishere/mitahill-better-video-transcription-lite`。日常部署用 `latest`，固定到某次构建时在 `.env` 设置 `BETTERVIDEO_IMAGE_TAG=sha-<完整提交 SHA>`。
+`build-transcription-lite.yml` 在 `nanopi-m6` 分支上运行。GitHub Actions 使用原生 ARM64 Runner 构建、测试和启动 Compose 验证。通过后发布到 Docker Hub 的 `kindmitaishere/mitahill-better-video-transcription-lite`。日常部署用 `latest`，固定到某次构建时在 `.env` 设置 `BETTERVIDEO_IMAGE_TAG=sha-<完整提交 SHA>`。
+
+使用 `scripts/loop/m6-loop.sh ship "提交信息"` 可一键完成提交、推送 `nanopi-m6`、等待 GitHub Actions 构建与测试通过，再通过 `ssh workbox` 自动拉取对应 `sha-<提交 SHA>` 镜像更新 M6 容器并完成健康检查。
 
 ## 在 M6 启动
 

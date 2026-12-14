@@ -35,13 +35,13 @@ def normalize_transcription_options(raw):
     options = raw or {}
     backend = (options.get("transcription_backend") or config.DEFAULT_TRANSCRIPTION_BACKEND).strip().lower()
     if config.TRANSCRIPTION_LITE and backend != "elevenlabs":
-        raise ValueError("转录精简版只支持 ElevenLabs 转录")
+        raise ValueError("NanoPi M6 版只支持 ElevenLabs 转录")
     if backend not in VALID_TRANSCRIPTION_BACKENDS:
         backend = "whisper"
 
     mode = (options.get("transcribe_mode") or "subtitle_zip").strip().lower()
     if config.TRANSCRIPTION_LITE and mode != "subtitle_zip":
-        raise ValueError("转录精简版只支持字幕导出")
+        raise ValueError("NanoPi M6 版只支持字幕导出")
     if mode not in VALID_TRANSCRIBE_MODES:
         mode = "subtitle_zip"
 

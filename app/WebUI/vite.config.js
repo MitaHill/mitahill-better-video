@@ -20,7 +20,7 @@ const buildChannel = process.env.BUILD_CHANNEL || (readGit("branch", "--show-cur
 const gitSha = process.env.GIT_SHA || readGit("rev-parse", "HEAD");
 const transcriptionLite = process.env.VITE_TRANSCRIPTION_LITE === "1";
 const buildInfo = {
-  channel: transcriptionLite ? "ARM64" : buildChannel === "stable" ? "稳定版" : "开发版",
+  channel: transcriptionLite ? "NanoPi M6" : buildChannel === "stable" ? "稳定版" : "开发版",
   gitHash: /^[a-f0-9]{7,40}$/i.test(gitSha) ? gitSha.slice(0, 7) : "未知提交",
 };
 

@@ -36,7 +36,7 @@ def process_task(task):
             process_transcription_task(task)
             return
         if config.TRANSCRIPTION_LITE:
-            raise RuntimeError("转录精简版只支持转录任务")
+            raise RuntimeError("NanoPi M6 版只支持转录任务")
         if category == "convert":
             from .conversion import process_conversion_task
 
