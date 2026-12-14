@@ -246,9 +246,17 @@ class RKNNUpscaler:
         if img_bgr is None or img_bgr.ndim != 3 or img_bgr.shape[2] != 3:
             raise ValueError("Input image must be a 3-channel BGR ndarray")
 
+        rgb = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2RGB)
+        out_rgb = self.enhance_rgb(rgb, outscale=outscale)
+        return cv2.cvtColor(out_rgb, cv2.COLOR_RGB2BGR), "RGB"
+
+    def enhance_rgb(self, rgb: np.ndarray, outscale: float = 4) -> np.ndarray:
+        """Upscale an RGB uint8 ndarray and return it in RGB order."""
+        if rgb is None or rgb.ndim != 3 or rgb.shape[2] != 3:
+            raise ValueError("Input image must be a 3-channel RGB ndarray")
+
         self._maybe_thermal_throttle()
 
-        rgb = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2RGB)
         height, width, _ = rgb.shape
 
         # Pad image with reflect (or edge for very small images) so every tile is exact tile_size x tile_size
@@ -299,12 +307,11 @@ class RKNNUpscaler:
                 :,
             ] = sr_tile[crop_pad : crop_pad + valid_h, crop_pad : crop_pad + valid_w, :]
 
-        out_bgr = cv2.cvtColor(out_rgb, cv2.COLOR_RGB2BGR)
         if outscale is not None and float(outscale) != float(self.scale):
             target_w = max(1, int(round(width * float(outscale))))
             target_h = max(1, int(round(height * float(outscale))))
-            out_bgr = cv2.resize(out_bgr, (target_w, target_h), interpolation=cv2.INTER_LANCZOS4)
-        return out_bgr, "RGB"
+            out_rgb = cv2.resize(out_rgb, (target_w, target_h), interpolation=cv2.INTER_LANCZOS4)
+        return out_rgb
 
     def close(self):
         executor = getattr(self, "_executor", None)

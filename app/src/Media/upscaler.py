@@ -1,8 +1,10 @@
 import logging
 import os
 from pathlib import Path
-from PIL import Image
+
+import cv2
 import numpy as np
+from PIL import Image
 
 from app.src.Config import settings as config
 
@@ -22,7 +24,8 @@ class Upscaler:
     def __init__(self, model_name, scale, tile, tile_pad, fp16, weights_dir, denoise_strength=None):
         logger.info(f"Initializing model {model_name} (scale: {scale}, fp16: {fp16})")
         self.model_name = model_name
-        if _use_rknn_backend():
+        self.supports_frame_pipeline = _use_rknn_backend()
+        if self.supports_frame_pipeline:
             from .rknn_upscaler import RKNNUpscaler
 
             self.upsampler = RKNNUpscaler(
@@ -104,8 +107,44 @@ class Upscaler:
         """Enhances image ndarray (BGR)."""
         return self.upsampler.enhance(img_ndarray, outscale=outscale)
 
+    def prepare_input(self, input_path):
+        """Decode an RKNN input frame and convert it to RGB."""
+        try:
+            img_bgr = cv2.imread(str(input_path), cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION)
+            if img_bgr is not None:
+                return cv2.cvtColor(img_bgr, cv2.COLOR_BGR2RGB)
+        except (cv2.error, OSError) as exc:
+            raise RuntimeError(f"Failed to read frame: {input_path}") from exc
+        raise RuntimeError(f"Failed to read frame: {input_path}")
+
+    def infer_prepared(self, prepared, outscale):
+        """Run RKNN inference on a prepared RGB frame."""
+        return self.upsampler.enhance_rgb(prepared, outscale=outscale)
+
+    def save_output(self, output, output_path):
+        """Encode an RGB frame and publish it after a successful write."""
+        output_path = Path(output_path)
+        tmp_path = output_path.with_name(f".{output_path.stem}.tmp{output_path.suffix}")
+        try:
+            img_bgr = cv2.cvtColor(output, cv2.COLOR_RGB2BGR)
+            if not cv2.imwrite(str(tmp_path), img_bgr, [cv2.IMWRITE_JPEG_QUALITY, 95]):
+                raise OSError("cv2.imwrite returned False")
+            os.replace(tmp_path, output_path)
+        except (cv2.error, OSError) as exc:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                logger.warning("Failed to remove temporary frame: %s", tmp_path)
+            raise RuntimeError(f"Failed to write frame: {output_path}") from exc
+
     def enhance_to_file(self, input_path, output_path, outscale=2):
         """Helper to enhance image file to another file directly."""
+        if self.supports_frame_pipeline:
+            prepared = self.prepare_input(input_path)
+            output = self.infer_prepared(prepared, outscale)
+            self.save_output(output, output_path)
+            return
+
         try:
             img = Image.open(input_path).convert("RGB")
         except Exception as exc:

@@ -3,6 +3,7 @@ import hashlib
 import os
 import logging
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 from app.src.Utils.ffmpeg import (
@@ -259,24 +260,7 @@ def process_video_with_model(
                 segment_key or "full",
             )
 
-        for i, f_path in enumerate(frame_list):
-            frame_index = i + 1
-            if frame_index < resume_from_frame:
-                continue
-            out_f = frames_out / f_path.name
-            frame_hash = frame_hashes[i]
-            first_index = hash_to_first.get(frame_hash) if frame_hash else None
-            if out_f.exists():
-                pass
-            elif first_index and first_index != frame_index:
-                src_out = frames_out / frame_list[first_index - 1].name
-                if src_out.exists():
-                    shutil.copyfile(src_out, out_f)
-                else:
-                    upsampler.enhance_to_file(f_path, out_f, params['upscale'])
-            else:
-                upsampler.enhance_to_file(f_path, out_f, params['upscale'])
-
+        def finish_frame(frame_index, f_path, out_f):
             preview_updated = False
             if preview_original_path and preview_upscaled_path:
                 try:
@@ -296,6 +280,73 @@ def process_video_with_model(
             if recorder:
                 recorder.emit_frame(frame_index, preview_updated=preview_updated)
                 recorder.record(frame_index, f"Upscaling {input_path.name}: {frame_index}/{total} frames")
+
+        def remaining_frames():
+            for i in range(max(0, resume_from_frame - 1), total):
+                f_path = frame_list[i]
+                first_index = hash_to_first.get(frame_hashes[i])
+                src_out = None
+                if first_index and first_index != i + 1:
+                    src_out = frames_out / frame_list[first_index - 1].name
+                yield i + 1, f_path, frames_out / f_path.name, first_index, src_out
+
+        if getattr(upsampler, "supports_frame_pipeline", True) is True and all(
+            callable(getattr(upsampler, name, None))
+            for name in ("prepare_input", "infer_prepared", "save_output")
+        ):
+            def write_frame(frame_index, f_path, out_f, src_out, output):
+                if src_out is not None:
+                    atomic_copy(src_out, out_f)
+                elif output is not None:
+                    upsampler.save_output(output, out_f)
+                finish_frame(frame_index, f_path, out_f)
+
+            with (
+                ThreadPoolExecutor(max_workers=1, thread_name_prefix="sr-reader") as reader,
+                ThreadPoolExecutor(max_workers=1, thread_name_prefix="sr-writer") as writer,
+            ):
+                frames = remaining_frames()
+
+                def prefetch_frame():
+                    frame = next(frames, None)
+                    if frame is None:
+                        return None
+                    frame_index, f_path, out_f, first_index, src_out = frame
+                    prepared = None
+                    if out_f.exists():
+                        src_out = None
+                    elif src_out is None or (first_index < resume_from_frame and not src_out.exists()):
+                        src_out = None
+                        prepared = reader.submit(upsampler.prepare_input, f_path)
+                    return frame_index, f_path, out_f, src_out, prepared
+
+                pending_write = None
+                try:
+                    frame = prefetch_frame()
+                    while frame is not None:
+                        frame_index, f_path, out_f, src_out, prepared = frame
+                        frame = prefetch_frame()
+                        output = upsampler.infer_prepared(prepared.result(), params["upscale"]) if prepared else None
+
+                        # 上一帧写盘可以与本帧推理重叠。提交新写入前等待，
+                        # 让去重拷贝只读取已完成写盘的源帧。
+                        if pending_write is not None:
+                            previous_write, pending_write = pending_write, None
+                            previous_write.result()
+                        pending_write = writer.submit(write_frame, frame_index, f_path, out_f, src_out, output)
+                        del prepared, output
+                finally:
+                    if pending_write is not None:
+                        pending_write.result()
+        else:
+            for frame_index, f_path, out_f, _, src_out in remaining_frames():
+                if not out_f.exists():
+                    if src_out is not None and src_out.exists():
+                        shutil.copyfile(src_out, out_f)
+                    else:
+                        upsampler.enhance_to_file(f_path, out_f, params['upscale'])
+                finish_frame(frame_index, f_path, out_f)
+
         if recorder:
             recorder.record(total, f"Upscaling {input_path.name}: {total}/{total} frames")
             recorder.flush(force=True)
