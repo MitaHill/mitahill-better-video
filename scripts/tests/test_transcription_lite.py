@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 from app.src.Api.app_factory import create_app
 from app.src.Api.services.admin import transcription_config
+from app.src.Api.services.admin.transcription_catalog import list_transcription_models
 from app.src.Config import settings as config
 from app.src.Database import core as db
 from app.src.Worker.pipelines.transcription.options import normalize_transcription_options
@@ -18,7 +19,8 @@ class TranscriptionLiteTests(unittest.TestCase):
         stack.enter_context(patch.multiple(
             config,
             TRANSCRIPTION_LITE=True,
-            DEFAULT_TRANSCRIPTION_BACKEND="elevenlabs",
+            DEFAULT_TRANSCRIPTION_BACKEND="whisper",
+            DEFAULT_WHISPER_MODEL="large-v3-turbo-q5_0",
             ELEVENLABS_API_KEY="",
         ))
         temp_dir = stack.enter_context(tempfile.TemporaryDirectory())
@@ -26,13 +28,33 @@ class TranscriptionLiteTests(unittest.TestCase):
         db.init_db()
         self.client = create_app().test_client()
 
+    def test_default_backend_is_whisper_and_five_quantized_models_are_listed(self):
+        runtime = self.client.get("/api/transcriptions/runtime-config").json
+        self.assertEqual(runtime["transcription"]["backend"], "whisper")
+        self.assertEqual(runtime["transcription"]["active_model"], "large-v3-turbo-q5_0")
+
+        catalog = list_transcription_models()
+        model_ids = [item["model_id"] for item in catalog]
+        self.assertEqual(
+            model_ids,
+            [
+                "large-v3-turbo-q5_0",
+                "large-v3-turbo-q8_0",
+                "small-q5_1",
+                "medium-q5_0",
+                "base-q5_1",
+            ],
+        )
+        for item in catalog:
+            self.assertEqual(item["engine"], "whisper-rknn")
+            self.assertEqual(len(item["required_files"]), 1)
+            self.assertTrue(item["required_files"][0].endswith(".bin"))
+
     def test_only_subtitle_requests_reach_the_transcription_queue(self):
-        config_url = "/api/transcriptions/runtime-config"
-        self.assertEqual(self.client.get(config_url).json["transcription"]["backend"], "elevenlabs")
         for fields, error in (
-            ({"transcription_backend": "whisper"}, "只支持 ElevenLabs"),
+            ({"transcription_backend": "whisper", "whisper_model": "large-v3-turbo-q5_0"}, "Whisper 模型尚未安装"),
+            ({"transcription_backend": "elevenlabs"}, "ELEVENLABS_API_KEY"),
             ({"transcribe_mode": "subtitled_video"}, "只支持字幕导出"),
-            ({}, "ELEVENLABS_API_KEY"),
         ):
             with self.subTest(fields=fields):
                 response = self.client.post("/api/transcriptions", data=fields)
@@ -44,7 +66,6 @@ class TranscriptionLiteTests(unittest.TestCase):
             ("POST", "/api/tasks/batch"),
             ("POST", "/api/chains"),
             ("POST", "/api/admin/debug/test-transcription-model"),
-            ("GET", "/api/admin/transcription/models"),
         ):
             with self.subTest(endpoint=endpoint):
                 self.assertIn(self.client.open(endpoint, method=method).status_code, (404, 405))
@@ -73,13 +94,14 @@ class TranscriptionLiteTests(unittest.TestCase):
 
         task_params = parse_transcription_task_params({"translate_to": "zh"})
         self.assertNotIn("translator_api_key", task_params)
+        self.assertEqual(task_params["transcription_backend"], "whisper")
+        self.assertEqual(task_params["whisper_model"], "large-v3-turbo-q5_0")
         self.assertEqual(normalize_transcription_options(task_params)["translator_api_key"], "fixture-key")
 
         self.assertEqual(task_params["translator_base_url"], base_url)
         with patch.object(config, "TRANSCRIPTION_TRANSLATOR_BASE_URL", "https://other.example.com"):
             with self.assertRaisesRegex(ValueError, "翻译服务地址已变更"):
                 normalize_transcription_options(task_params)
-
 
 
 if __name__ == "__main__":

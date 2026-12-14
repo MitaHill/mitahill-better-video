@@ -61,7 +61,7 @@ deploy() {
   local quoted_dir
   printf -v quoted_dir '%q' "$REMOTE_DIR"
   remote_m6 "cd $quoted_dir && IMAGE_REF=$image bash -s" < "$LOOP_DIR/m6-remote-run.sh"
-  prog_end done "已部署 ${image} 到 ${REMOTE_HOST}（上一镜像已保留）"
+  prog_end done "已部署 ${image} 到 ${REMOTE_HOST}（旧镜像已自动清理）"
 }
 
 ship() {

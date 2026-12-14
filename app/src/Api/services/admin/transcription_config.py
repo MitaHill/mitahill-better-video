@@ -6,6 +6,7 @@ from app.src.Data.transcription_languages import (
     TRANSCRIPTION_LANGUAGE_CODES,
     TRANSCRIPTION_TARGET_LANGUAGE_CODES,
 )
+from app.src.Data.transcription_models import get_default_whisper_model_id
 from app.src.Database import transcription_admin as db_transcription
 
 from .transcription_catalog import get_models_for_backend
@@ -16,12 +17,13 @@ _VALID_TRANSLATORS = {"none", "openai_compatible"}
 _VALID_TRANSLATION_FALLBACK_MODES = {"model_full_text", "source_text"}
 
 def default_transcription_config() -> Dict[str, Any]:
+    default_model = get_default_whisper_model_id()
     return {
         "version": 1,
         "transcription": {
             "backend": config.DEFAULT_TRANSCRIPTION_BACKEND,
-            "active_model": "large-v3",
-            "allowed_models": ["large-v3"],
+            "active_model": default_model,
+            "allowed_models": [default_model],
         },
         "translation": {
             "provider": config.TRANSCRIPTION_TRANSLATOR_PROVIDER or "none",
@@ -62,17 +64,18 @@ def _deep_merge(base: Dict[str, Any], override: Dict[str, Any]) -> Dict[str, Any
 
 
 def _normalize_whisper_config(transcription):
+    default_model = get_default_whisper_model_id()
     backend = str(transcription.get("backend") or "whisper").strip().lower()
     if backend not in _VALID_BACKENDS:
         backend = "whisper"
     transcription["backend"] = backend
     transcription["active_model"] = str(
-        transcription.get("active_model") or "large-v3"
+        transcription.get("active_model") or default_model
     ).strip().lower()
 
     backend_supported = get_models_for_backend(backend)
     if transcription["active_model"] not in set(backend_supported):
-        transcription["active_model"] = "large-v3"
+        transcription["active_model"] = default_model
     transcription["allowed_models"] = list(backend_supported)
 
 
@@ -80,10 +83,7 @@ def _normalize_config(raw: Dict[str, Any]) -> Dict[str, Any]:
     defaults = default_transcription_config()
     merged = _deep_merge(defaults, raw or {})
 
-    if config.TRANSCRIPTION_LITE:
-        merged["transcription"] = {"backend": "elevenlabs", "active_model": "scribe_v2", "allowed_models": []}
-    else:
-        _normalize_whisper_config(merged["transcription"])
+    _normalize_whisper_config(merged["transcription"])
 
     provider = str(merged["translation"].get("provider") or "none").strip().lower()
     if provider not in _VALID_TRANSLATORS:
@@ -108,9 +108,7 @@ def _normalize_config(raw: Dict[str, Any]) -> Dict[str, Any]:
         for field in ("provider", "base_url", "model", "api_key"):
             merged["translation"][field] = defaults["translation"][field]
         merged["elevenlabs"]["api_key"] = ""
-        merged.pop("download", None)
         merged.pop("runtime", None)
-        return merged
 
     aria2 = merged["download"].get("aria2") or {}
     try:
@@ -148,9 +146,10 @@ def _normalize_config(raw: Dict[str, Any]) -> Dict[str, Any]:
         "timeout_sec": max(10, min(timeout_sec, 600)),
     }
 
-    merged["runtime"] = {
-        "startup_self_check_enabled": True,
-    }
+    if not config.TRANSCRIPTION_LITE:
+        merged["runtime"] = {
+            "startup_self_check_enabled": True,
+        }
 
     return merged
 
@@ -210,9 +209,10 @@ def get_parser_defaults() -> Dict[str, Any]:
     else:
         translation_api_key = translation.get("api_key")
         elevenlabs_api_key = (current.get("elevenlabs") or {}).get("api_key")
+    default_model = get_default_whisper_model_id()
     return {
         "transcription_backend": str(transcription.get("backend") or "whisper").strip().lower(),
-        "whisper_model": str(transcription.get("active_model") or "large-v3").strip().lower(),
+        "whisper_model": str(transcription.get("active_model") or default_model).strip().lower(),
         "translator_provider": str(translation.get("provider") or "none").strip().lower(),
         "translator_base_url": str(translation.get("base_url") or "").strip(),
         "translator_model": str(translation.get("model") or "").strip(),

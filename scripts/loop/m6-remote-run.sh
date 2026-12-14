@@ -8,7 +8,7 @@ COMPOSE_FILE="${COMPOSE_FILE:-compose.yaml}"
 IMAGE_REF="${IMAGE_REF:-$REPO:${TAG:-latest}}"
 OVERRIDE=.deploy-image.yml
 
-# 防止并发部署覆盖回滚记录或切换服务。
+# 防止并发部署互相覆盖。
 exec 9>.deploy.lock
 flock -n 9 || { echo "已有部署正在进行" >&2; exit 1; }
 
@@ -63,17 +63,22 @@ check_idle() {
   fi
 }
 
+cleanup_old_images() {
+  local active_id="$1"
+  local ref id
+  while read -r ref id; do
+    [ -n "$ref" ] || continue
+    [ "$id" = "$active_id" ] && continue
+    docker rmi "$ref" 2>/dev/null || true
+  done < <(docker images --no-trunc --format '{{.Repository}}:{{.Tag}} {{.ID}}' "$REPO" | awk '$1 !~ /:<none>$/')
+  docker image prune -f >/dev/null 2>&1 || true
+}
+
 [ -f "$COMPOSE_FILE" ] || { echo "缺少 $COMPOSE_FILE" >&2; exit 1; }
 [ -f .env ] || { echo ".env 必须是文件" >&2; exit 1; }
 
-old_cid=$(current_container_id)
-old=""
-if [ -n "$old_cid" ]; then
-  old=$(docker inspect "$old_cid" --format '{{.Image}}' 2>/dev/null || true)
-fi
-
 check_idle
-echo "-- 先拉取 ${IMAGE_REF}，失败时当前服务继续运行"
+echo "-- 拉取 ${IMAGE_REF}"
 docker pull "$IMAGE_REF"
 new=$(docker image inspect "$IMAGE_REF" --format '{{.Id}}')
 digest=$(docker image inspect "$IMAGE_REF" --format '{{range .RepoDigests}}{{println .}}{{end}}' | awk -v repo="$REPO@" 'index($0, repo)==1 {print; exit}')
@@ -83,16 +88,11 @@ digest=$(docker image inspect "$IMAGE_REF" --format '{{range .RepoDigests}}{{pri
 compose config --quiet
 check_idle
 
-if [ -n "$old" ]; then
-  rollback_tag="$REPO:rollback-$(date +%Y%m%d-%H%M%S)"
-  docker tag "$old" "$rollback_tag"
-  printf '%s\n' "$rollback_tag" > .deploy-rollback-image
-  echo "回滚镜像已保留：$rollback_tag ($old)"
-fi
-
 write_image "$digest"
 echo "-- 切换到 $digest"
 if compose up -d --pull never --force-recreate "$SERVICE" && wait_healthy; then
+  rm -f .deploy-rollback-image
+  cleanup_old_images "$new"
   echo "部署成功：$IMAGE_REF -> $digest"
   compose ps
   exit 0
@@ -100,12 +100,4 @@ fi
 
 echo "新版本启动或健康检查失败" >&2
 compose logs --tail=50 "$SERVICE" >&2 || true
-if [ -n "$old" ]; then
-  write_image "$rollback_tag"
-  if compose up -d --pull never --force-recreate "$SERVICE" && wait_healthy; then
-    echo "已恢复上一版本：$rollback_tag" >&2
-  else
-    echo "回滚失败，需要人工处理；上一镜像保留为 $rollback_tag" >&2
-  fi
-fi
 exit 1

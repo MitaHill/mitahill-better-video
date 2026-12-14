@@ -1,4 +1,5 @@
 from app.src.Config import settings as config
+from app.src.Data.transcription_models import get_default_whisper_model_id
 
 from .common import float_from_form, int_from_form
 
@@ -32,15 +33,16 @@ def parse_transcription_task_params(form):
         or ""
     ).strip()
 
+    default_model = get_default_whisper_model_id()
     parsed = {
         "task_category": "transcribe",
         "transcription_backend": (form.get("transcription_backend") or config.DEFAULT_TRANSCRIPTION_BACKEND).strip().lower(),
         "transcribe_mode": (form.get("transcribe_mode", "subtitle_zip") or "subtitle_zip").lower(),
         "subtitle_format": (form.get("subtitle_format", "srt") or "srt").lower(),
         "whisper_model": (
-            form.get("whisper_model", defaults.get("whisper_model", "large-v3"))
-            or defaults.get("whisper_model", "large-v3")
-            or "large-v3"
+            form.get("whisper_model", defaults.get("whisper_model", default_model))
+            or defaults.get("whisper_model", default_model)
+            or default_model
         ).lower(),
         "language": (form.get("language", "auto") or "auto").strip().lower(),
         "translate_to": translate_to,
@@ -72,8 +74,6 @@ def parse_transcription_task_params(form):
         "best_of": int_from_form(form, "best_of", 5),
     }
     if config.TRANSCRIPTION_LITE:
-        for key in ("whisper_model", "temperature", "beam_size", "best_of"):
-            parsed.pop(key)
         # 密钥在任务进程中读取，避免写入任务参数。
         parsed.pop("translator_api_key")
     return parsed

@@ -11,6 +11,8 @@ from typing import Dict
 
 import requests
 
+from app.src.Config import settings as config
+
 from .transcription_catalog import get_model_entry, get_storage_roots
 
 logger = logging.getLogger("ADMIN_MODEL_CHECKS")
@@ -98,24 +100,38 @@ def _warmup_transcription_model(model_entry: Dict) -> Dict:
     local_path = Path(model_entry.get("local_path") or "")
     started = time.time()
 
-    import torch
-
-    device = "cuda" if torch.cuda.is_available() else ""
-
     wav_path = _build_silent_wav()
     model = None
+    device = "rknn_npu" if config.TRANSCRIPTION_LITE else ""
+    fp16 = False
     try:
         if backend != "whisper":
             raise RuntimeError(f"Unsupported backend: {backend}")
-        if not device:
-            raise RuntimeError("CUDA not available. NVIDIA GPU required for transcription.")
 
-        from app.src.Worker.pipelines.transcription.whisper_engine import load_whisper_model
+        if config.TRANSCRIPTION_LITE:
+            from app.src.Worker.pipelines.transcription.whisper_rknn_engine import WhisperRknnEngine
 
-        fp16 = True
-        model = load_whisper_model(local_path, model_id)
-        segments, _info = model.transcribe(str(wav_path), beam_size=1, language="en")
-        list(segments)
+            WhisperRknnEngine().transcribe(
+                wav_path,
+                backend="whisper",
+                model_name=model_id,
+                language="en",
+                beam_size=1,
+                best_of=1,
+            )
+        else:
+            import torch
+
+            device = "cuda" if torch.cuda.is_available() else ""
+            if not device:
+                raise RuntimeError("CUDA not available. NVIDIA GPU required for transcription.")
+
+            from app.src.Worker.pipelines.transcription.whisper_engine import load_whisper_model
+
+            fp16 = True
+            model = load_whisper_model(local_path, model_id)
+            segments, _info = model.transcribe(str(wav_path), beam_size=1, language="en")
+            list(segments)
 
         elapsed = time.time() - started
         return {

@@ -142,7 +142,11 @@ def get_env_preview_stride(key, default):
 # --- Configuration Mapping ---
 try:
     TRANSCRIPTION_LITE = get_env_bool("BETTERVIDEO_TRANSCRIPTION_LITE", False)
-    DEFAULT_TRANSCRIPTION_BACKEND = "elevenlabs" if TRANSCRIPTION_LITE else "whisper"
+    DEFAULT_TRANSCRIPTION_BACKEND = "whisper"
+    DEFAULT_WHISPER_MODEL = "large-v3-turbo-q5_0" if TRANSCRIPTION_LITE else "large-v3"
+    WHISPER_CPP_BIN = os.getenv("WHISPER_CPP_BIN", "/usr/local/bin/whisper-cli").strip()
+    WHISPER_RKNN_BACKEND_PATH = os.getenv("WHISPER_RKNN_BACKEND_PATH", "/usr/local/lib/libggml-rocket.so").strip()
+    WHISPER_CPP_THREADS = max(1, min(8, get_env_int("WHISPER_CPP_THREADS", 4)))
     SERVER_PORT = get_env_int("BETTERVIDEO_PORT", 8501) if TRANSCRIPTION_LITE else 8501
     TASK_TTL_HOURS = get_env_float("TASK_TTL_HOURS", 12.0)
     DEFAULT_UPSCALE_FACTOR = get_env_int("DEFAULT_UPSCALE_FACTOR", 0)

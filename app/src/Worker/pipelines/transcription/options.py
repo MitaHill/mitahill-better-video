@@ -1,4 +1,5 @@
 from app.src.Config import settings as config
+from app.src.Data.transcription_models import get_default_whisper_model_id
 
 VALID_TRANSCRIBE_MODES = {"subtitle_zip", "subtitled_video", "subtitle_and_video_zip"}
 VALID_SUBTITLE_FORMATS = {"srt", "vtt"}
@@ -34,8 +35,6 @@ def _to_float(value, default=0.0, min_value=None, max_value=None):
 def normalize_transcription_options(raw):
     options = raw or {}
     backend = (options.get("transcription_backend") or config.DEFAULT_TRANSCRIPTION_BACKEND).strip().lower()
-    if config.TRANSCRIPTION_LITE and backend != "elevenlabs":
-        raise ValueError("NanoPi M6 版只支持 ElevenLabs 转录")
     if backend not in VALID_TRANSCRIPTION_BACKENDS:
         backend = "whisper"
 
@@ -49,7 +48,8 @@ def normalize_transcription_options(raw):
     if subtitle_format not in VALID_SUBTITLE_FORMATS:
         subtitle_format = "srt"
 
-    whisper_model = (options.get("whisper_model") or "large-v3").strip().lower() or "large-v3"
+    default_model = get_default_whisper_model_id()
+    whisper_model = (options.get("whisper_model") or default_model).strip().lower() or default_model
     language = (options.get("language") or "auto").strip().lower() or "auto"
 
     translate_to = (options.get("translate_to") or "").strip()

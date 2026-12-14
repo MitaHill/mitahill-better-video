@@ -37,19 +37,16 @@
       </div>
     </div>
 
-    <div v-if="TRANSCRIPTION_LITE" class="field compact">
-      <span>ElevenLabs Scribe v2</span>
-      <p class="notice">音频会发送至 ElevenLabs，并可能产生费用。</p>
-      <p v-if="!elevenLabsConfigured" class="notice">请在部署目录的 .env 中配置 ElevenLabs API Key。</p>
-    </div>
-    <div v-else class="inline-grid two">
+    <div class="inline-grid two">
       <div class="field compact">
         <label>转录引擎</label>
         <select v-model="transcribeForm.transcriptionBackend">
-          <option value="whisper">Faster-Whisper（本地）</option>
+          <option value="whisper">{{ TRANSCRIPTION_LITE ? "Whisper（RKNN NPU 本地）" : "Faster-Whisper（本地）" }}</option>
           <option value="elevenlabs" :disabled="!elevenLabsConfigured">ElevenLabs Scribe v2（云端）</option>
         </select>
-        <p v-if="!elevenLabsConfigured" class="notice">可在管理中心配置 ElevenLabs API Key。</p>
+        <p v-if="!elevenLabsConfigured" class="notice">
+          {{ TRANSCRIPTION_LITE ? "如需使用 ElevenLabs，请在部署目录的 .env 中配置 ELEVENLABS_API_KEY。" : "可在管理中心配置 ElevenLabs API Key。" }}
+        </p>
       </div>
       <div v-if="transcribeForm.transcriptionBackend === 'whisper'" class="field compact">
         <label>Whisper 模型</label>

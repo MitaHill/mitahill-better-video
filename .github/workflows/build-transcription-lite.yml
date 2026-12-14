@@ -49,7 +49,8 @@ jobs:
           tests_mount="$PWD/scripts/tests:/workspace/tests:ro"
           docker run --rm -e PYTHONPYCACHEPREFIX=/tmp/bettervideo-pycache "$image" python -m compileall -q app/src
           docker run --rm -v "$tests_mount" "$image" python -m unittest -v \
-            tests.test_transcription_lite tests.test_rknn_probe tests.test_scribe_engine tests.test_subtitle_formatting \
+            tests.test_transcription_lite tests.test_rknn_probe tests.test_whisper_rknn_engine \
+            tests.test_scribe_engine tests.test_subtitle_formatting \
             tests.test_translation tests.test_task_process_supervisor tests.test_banner
           docker run --rm -e BETTERVIDEO_TRANSCRIPTION_LITE=0 -v "$tests_mount" "$image" \
             python -m unittest -v tests.test_task_api tests.test_transcription_backend_guard \
@@ -68,7 +69,7 @@ jobs:
           curl --fail-with-body --silent --show-error http://127.0.0.1:8501/api/health \
             | jq -e '.db == "ok" and .worker == "running"'
           curl --fail-with-body --silent --show-error http://127.0.0.1:8501/api/transcriptions/runtime-config \
-            | jq -e '.transcription.backend == "elevenlabs" and .transcription.installed_models == []'
+            | jq -e '.transcription.backend == "whisper" and .transcription.active_model == "large-v3-turbo-q5_0" and .transcription.installed_models == []'
 
       - name: 发布到 Docker Hub
         env:

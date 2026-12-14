@@ -29,6 +29,6 @@ def register_routes(app):
     app.register_blueprint(transcriptions_bp)
     app.register_blueprint(events_bp)
     app.register_blueprint(frontend_bp)
+    app.register_blueprint(admin_transcription_models_bp)
     if not config.TRANSCRIPTION_LITE:
-        app.register_blueprint(admin_transcription_models_bp)
         app.register_blueprint(chains_bp)

@@ -2,6 +2,9 @@
 # 宿主机要求：RK3588S + rknpu 内核驱动 + /dev/dri/renderD129 + /dev/dma_heap/system + /lib/librknnrt.so
 services:
   transcription-lite:
+    security_opt:
+      - systempaths=unconfined
+      - apparmor=unconfined
     devices:
       - "${RKNN_DEVICE_PATH:-/dev/dri/renderD129}:/dev/dri/renderD129"
       - "${RKNN_DMA_HEAP_PATH:-/dev/dma_heap/system}:/dev/dma_heap/system"
@@ -10,4 +13,3 @@ services:
       - "${RKNN_VIDEO_GID:-44}"
     volumes:
       - "${RKNN_HOST_LIBRARY:-/lib/librknnrt.so}:/usr/lib/aarch64-linux-gnu/librknnrt.so:ro"
-      - "/sys/firmware/devicetree/base/compatible:/sys/firmware/devicetree/base/compatible:ro"

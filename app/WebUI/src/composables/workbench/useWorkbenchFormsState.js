@@ -66,7 +66,7 @@ export const useWorkbenchFormsState = () => {
 
   const convertMediaInfo = ref([]);
   const transcribeForm = reactive({
-    transcriptionBackend: TRANSCRIPTION_LITE ? "elevenlabs" : "whisper",
+    transcriptionBackend: "whisper",
     transcribeMode: "subtitle_zip",
     subtitleFormat: "srt",
     whisperModel: "",

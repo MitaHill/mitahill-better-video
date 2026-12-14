@@ -1,6 +1,6 @@
 from app.src.Api.services.admin.transcription_config import get_elevenlabs_api_key
-
 from app.src.Config import settings as config
+from app.src.Data.transcription_models import get_default_whisper_model_id
 
 from .scribe_engine import ScribeEngine
 
@@ -8,10 +8,15 @@ from .scribe_engine import ScribeEngine
 class TranscriptionEngine:
     def __init__(self, whisper_engine=None, scribe_engine=None):
         self.whisper = whisper_engine
-        if self.whisper is None and not config.TRANSCRIPTION_LITE:
-            from .whisper_engine import ENGINE as WHISPER_ENGINE
+        if self.whisper is None:
+            if config.TRANSCRIPTION_LITE:
+                from .whisper_rknn_engine import ENGINE as WHISPER_RKNN_ENGINE
 
-            self.whisper = WHISPER_ENGINE
+                self.whisper = WHISPER_RKNN_ENGINE
+            else:
+                from .whisper_engine import ENGINE as WHISPER_ENGINE
+
+                self.whisper = WHISPER_ENGINE
         self.scribe = scribe_engine or ScribeEngine()
 
     def transcribe(self, media_path, *, options, progress_callback=None):
@@ -25,7 +30,7 @@ class TranscriptionEngine:
                 max_line_chars=options.get("max_line_chars", 42),
                 progress_callback=progress_callback,
             )
-        if backend != "whisper" or config.TRANSCRIPTION_LITE:
+        if backend != "whisper":
             raise RuntimeError(f"不支持的转录引擎: {backend}")
 
         def on_whisper_progress(done, total):
@@ -45,7 +50,7 @@ class TranscriptionEngine:
         return self.whisper.transcribe(
             media_path,
             backend="whisper",
-            model_name=options.get("whisper_model", "large-v3"),
+            model_name=options.get("whisper_model") or get_default_whisper_model_id(),
             language=options.get("language", "auto"),
             temperature=options.get("temperature", 0.0),
             beam_size=options.get("beam_size", 5),
