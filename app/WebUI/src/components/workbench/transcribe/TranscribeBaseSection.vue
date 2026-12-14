@@ -41,7 +41,7 @@
       <div class="field compact">
         <label>转录引擎</label>
         <select v-model="transcribeForm.transcriptionBackend">
-          <option value="whisper">{{ TRANSCRIPTION_LITE ? "Whisper（RKNN NPU 本地）" : "Faster-Whisper（本地）" }}</option>
+          <option value="whisper">{{ TRANSCRIPTION_LITE ? "Whisper（本地）" : "Faster-Whisper（本地）" }}</option>
           <option value="elevenlabs" :disabled="!elevenLabsConfigured">ElevenLabs Scribe v2（云端）</option>
         </select>
         <p v-if="!elevenLabsConfigured" class="notice">

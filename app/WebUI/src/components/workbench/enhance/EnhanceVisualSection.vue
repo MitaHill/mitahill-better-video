@@ -62,8 +62,8 @@ const props = defineProps({
 const MODEL_LABELS = Object.freeze(
   TRANSCRIPTION_LITE
     ? {
-        "realesr-general-x4v3": "RKNN NPU 通用高清 FP16（推荐） / realesr-general-x4v3",
-        "realesr-general-x4v3-int8": "RKNN NPU 通用快速 INT8 / realesr-general-x4v3-int8",
+        "realesr-general-x4v3": "通用高清 FP16（推荐） / realesr-general-x4v3",
+        "realesr-general-x4v3-int8": "通用快速 INT8 / realesr-general-x4v3-int8",
       }
     : {
         "realesrgan-x4plus": "通用高清 / realesrgan-x4plus",
