@@ -118,8 +118,7 @@ def get_task(task_id):
     task["video_info"] = json.loads(task.get("video_info", "{}"))
     task["task_progress"] = db.get_task_progress(task_id)
     task["segment_progress"] = db.get_latest_segment_progress(task_id)
-    if not config.TRANSCRIPTION_LITE:
-        task["gpu_live"] = db_gpu.get_current_gpu_usage()
+    task["gpu_live"] = db_gpu.get_current_gpu_usage()
     return jsonify(task)
 
 
