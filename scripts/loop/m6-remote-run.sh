@@ -25,20 +25,22 @@ write_image() {
   mv "$OVERRIDE.tmp" "$OVERRIDE"
 }
 
-read_port() {
-  local port=""
+read_env_var() {
+  local key="$1" default_val="$2" val=""
   if [ -f .env ]; then
-    port=$(awk -F= '/^BETTERVIDEO_PORT=/{print $2; exit}' .env | tr -d "\"'[:space:]")
+    val=$(awk -F= -v k="$key" '$1 == k {sub(/^[^=]*=/, ""); print; exit}' .env | tr -d "\"'[:space:]")
   fi
-  printf '%s' "${port:-8501}"
+  printf '%s' "${val:-$default_val}"
 }
 
 wait_healthy() {
-  local port deadline out
-  port=$(read_port)
+  local host port deadline out
+  host=$(read_env_var BETTERVIDEO_BIND_ADDRESS 127.0.0.1)
+  [ "$host" = "0.0.0.0" ] && host=127.0.0.1
+  port=$(read_env_var BETTERVIDEO_PORT 8501)
   deadline=$((SECONDS + ${HEALTH_TIMEOUT_SECONDS:-120}))
   while [ "$SECONDS" -lt "$deadline" ]; do
-    if out=$(curl -fsS -m 3 "http://127.0.0.1:${port}/api/health" 2>/dev/null) &&
+    if out=$(curl -fsS -m 3 "http://${host}:${port}/api/health" 2>/dev/null) &&
        printf '%s' "$out" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if d.get("status")=="ok" and d.get("db")=="ok" and d.get("worker")=="running" else 1)'; then
       echo "健康检查通过：$out"
       return 0
@@ -90,7 +92,7 @@ fi
 
 write_image "$digest"
 echo "-- 切换到 $digest"
-if compose up -d --force-recreate "$SERVICE" && wait_healthy; then
+if compose up -d --pull never --force-recreate "$SERVICE" && wait_healthy; then
   echo "部署成功：$IMAGE_REF -> $digest"
   compose ps
   exit 0
@@ -100,7 +102,7 @@ echo "新版本启动或健康检查失败" >&2
 compose logs --tail=50 "$SERVICE" >&2 || true
 if [ -n "$old" ]; then
   write_image "$rollback_tag"
-  if compose up -d --force-recreate "$SERVICE" && wait_healthy; then
+  if compose up -d --pull never --force-recreate "$SERVICE" && wait_healthy; then
     echo "已恢复上一版本：$rollback_tag" >&2
   else
     echo "回滚失败，需要人工处理；上一镜像保留为 $rollback_tag" >&2
