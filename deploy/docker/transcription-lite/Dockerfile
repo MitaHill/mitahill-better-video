@@ -18,7 +18,7 @@ ARG GGML_ROCKET_SHA=320772147108a50630d6cbcb6cbf6e2d48cf68b2
 
 RUN apt-get update && \
     apt-get install -y --no-install-recommends \
-      build-essential ca-certificates cmake git pkg-config && \
+      build-essential ca-certificates cmake git libdrm-dev pkg-config && \
     rm -rf /var/lib/apt/lists/*
 
 WORKDIR /src
@@ -47,7 +47,7 @@ RUN cmake -S rknpu-submit -B build-rknpu \
       -DCMAKE_BUILD_TYPE=Release \
       -DROCKETNPU_PROVIDER=external \
       -DROCKETNPU_PROVIDER_LIB=/src/build-rknpu/librknpu-submit.a \
-      -DBUILD_TESTING=OFF && \
+      -DROCKETNPU_BUILD_TESTS=OFF && \
     cmake --build build-rocket -j"$(nproc)" && \
     cmake --install build-rocket --prefix /opt/rknn-whisper && \
     cmake -S whisper.cpp -B whisper.cpp/build \

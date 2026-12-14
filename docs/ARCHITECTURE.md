@@ -86,7 +86,9 @@
 - `app/WebUI/src/components/workbench/convert/*`: conversion section modules.
 - `app/src/Worker/pipelines/transcription/translation/*`: 转录翻译提供器与分段翻译子模块（仅 OpenAI 兼容 Chat Completions 格式）。
 - `app/src/Worker/pipelines/transcription/engine.py`: 转录引擎入口，将本地与云端结果统一为字幕分段。
-- `app/src/Worker/pipelines/transcription/whisper_engine.py`: Faster-Whisper 执行器（CUDA FP16）。
+- `app/src/Worker/pipelines/transcription/whisper_engine.py`: Faster-Whisper 执行器（标准版 CUDA FP16）。
+- `app/src/Worker/pipelines/transcription/whisper_rknn_engine.py`: NanoPi M6 本地 Whisper 执行器（`whisper.cpp` + `ggml-rocket` + `rknpu-submit`，仅 RKNN NPU，快速失败不回退 CPU）。
+- `app/src/Services/rknn_probe.py`: NanoPi M6 RKNN NPU 环境最小自检（同时供 CLI 与 `/api/health/rknn` 调用）。
 - `app/src/Worker/pipelines/transcription/scribe_engine.py`: ElevenLabs Scribe v2 适配器，负责流式上传和单词时间戳分段。
 - `app/src/Media/hat_adapter.py`: 官方 HAT 架构的薄推理适配层，负责 BGR/RGB、分片、倍率输出；HAT 当前固定 fp32。
 - `app/src/Api/task_parsers/*`: 后端任务参数解析按类别原子化拆分（enhance/convert/transcribe）；`app/src/Api/parsers.py` 仅保留兼容导出层。
@@ -147,7 +149,7 @@ ElevenLabs API Key 保存在 SQLite 管理配置中。公开运行配置、任�
 
 ## Conversion preservation
 
-转换默认保持原容器与视频编码，上传探测只用于显示，不将原参数自动写入修改选项。没有内容修改时直接复制文件字节；需要修改时分为四个步骤：
+独立转换入口已从前端和公开 API 移除，仅保留为任务链内部步骤（`convert`）。转换默认保持原容器与视频编码，上传探测只用于显示，不将原参数自动写入修改选项。没有内容修改时直接复制文件字节；需要修改时分为四个步骤：
 
 1. FFprobe 读取全部媒体流、章节和标签，ExifTool 补充日期、设备和位置等字段。
 2. `conversion/plan.py` 确定主视频及是否需要重新编码，逐条映射其他视频、全部音轨、字幕、附件和数据轨，保留语言和 disposition。

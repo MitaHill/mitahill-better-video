@@ -66,7 +66,7 @@ GPU 探测、模型必要文件检查、`nvidia-smi`、模型加载等操作必�
 - 视频增强合帧前逐个核对抽出来的每一帧都有对应输出，缺帧明确失败，不只比总数（`frames_out` 里的残留文件会把空洞补平）。断点续跑只信任连续的前缀，从第一个缺号处重新开始，不把历史空洞一路带到合帧。
 - FFmpeg 编码器探测结果在进程内缓存，避免任务提交和合帧路径上反复 fork `ffmpeg -encoders`。编码器清单和单个编码器的试编码都只缓存成功结果：异常、空清单、试编码失败都不写缓存，下次重新探测。NVENC 会话占满、驱动抖动这类瞬时失败因此不会把整个进程永久卡在“无可用编码器”。
 - 基础镜像固定使用 FFmpeg 8.1 GPL 静态构建，不使用持续变化的 master 构建，并校验下载文件 SHA256。
-- 转录支持 Faster-Whisper 标准模型：`tiny`、`base`、`small`、`medium` 的多语言与 `.en` 版本，以及 `large-v1`、`large-v2`、`large-v3`。CUDA 必需，不增加 CPU fallback。
+- 转录本地识别：标准版支持 Faster-Whisper 标准模型（`tiny`、`base`、`small`、`medium` 的多语言与 `.en` 版本，以及 `large-v1`、`large-v2`、`large-v3`，CUDA 必需）；NanoPi M6 版（`BETTERVIDEO_TRANSCRIPTION_LITE=1`）使用 RKNN NPU Whisper（`whisper.cpp` + `ggml-rocket`，内置 5 个 GGML 量化模型，默认 `large-v3-turbo-q5_0`）。两者均不增加 CPU fallback。
 - ElevenLabs Scribe v2 属于实验性云端转录。密钥由管理页面保存，单个文件按 3GB 上限校验，失败时不自动重试或回退到本地模型。
 - 云端转录只在上传阶段报告字节进度；上传完成后显示云端处理中，不伪造服务端推理百分比。
 - 取消云端任务会终止本地请求进程，但远端任务可能已经开始并产生费用。
@@ -96,7 +96,7 @@ GitHub Actions 在以下情况自动触发一次构建：
 推送 `v*` 标签且镜像构建成功后，会自动创建或更新 GitHub 发行版：
 
 - 以 `alpha`、`beta` 结尾的标签一律标记为预览版（预发行版），标题追加“预览版”
-- 发行版说明包含 Docker 拉取和运行命令，内容取自 `README.md` 中 `release-docker:start` 与 `release-docker:end` 标记之间的段落，镜像标签自动替换为发行版标签；修改命令时只需改 README
+- 发行版说明包含 Docker 拉取和运行命令，内容原样摘自 `README.md` 中 `release-docker:start` 与 `release-docker:end` 标记之间的段落（统一使用 `latest` 标签）；修改命令时只需改 README
 
 快速启动脚本是 `scripts/quick-start.sh`，用于检测环境并拉取项目。检测通过后，会自动运行 `quick-deploy`。
 
@@ -174,8 +174,9 @@ cd ../../pre-run && docker compose config
 
 ## Git 工作流
 
-- `dev`：开发分支，新功能、修复、文档改动从这里开始。
-- `main`：稳定分支，只放已测试、可发布版本。
+- `dev`：标准版开发分支，新功能、修复、文档改动从这里开始。
+- `main`：标准版稳定分支，只放已测试、可发布版本。
+- `nanopi-m6`：NanoPi M6 ARM64 分支，交付使用 `scripts/loop/m6-loop.sh ship`，详见 `docs/NANOPI_M6.md`。
 - 不直接在 `main` 开发。
 - 合入 `main` 前必须先同步远程 `main`，避免覆盖别人提交。
 - 不用强制推送把 `dev` 压到 `main`。

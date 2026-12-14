@@ -121,6 +121,10 @@
 
 示例：`{"status":"ok","db":"ok","worker":"running"}`。部署验收需同时确认应用、数据库和 Worker 状态。
 
+## GET /api/health/rknn
+
+检查容器内 NanoPi M6 RKNN NPU 运行环境（设备节点、权限与 `librknnrt.so`）。全部就绪返回 **200**，任一检查失败返回 **503**。
+
 ## GET /api/config/recommendations
 
 返回运行建议。增强编码器来自 FFmpeg 编码器清单及当前 GPU 的实际探测：
@@ -145,7 +149,7 @@
 | `transcription_backend` | `whisper`，也可为 `elevenlabs`（需服务端已配置密钥） |
 | `transcribe_mode` | `subtitle_zip`；也可为 `subtitled_video` / `subtitle_and_video_zip` |
 | `subtitle_format` | `srt`，也可为 `vtt` |
-| `whisper_model` | 管理员配置的活动模型，未配置时为 `large-v3`；必须已安装 |
+| `whisper_model` | 管理员配置的活动模型，未配置时标准版为 `large-v3`、NanoPi M6 版为 `large-v3-turbo-q5_0`；必须已安装 |
 | `language` | `auto` |
 | `translate_to` | 空，即不翻译；填写目标语言时使用服务端翻译配置 |
 | `translator_fallback_mode` | 服务端配置，未配置时为 `model_full_text`；也可为 `source_text` |
@@ -404,7 +408,7 @@ Header:
 Header:
 - `Authorization: Bearer <token>`
 
-返回所有标准 Faster-Whisper 模型目录，以及本地安装状态。
+返回当前版本支持的本地 Whisper 模型目录（标准版为 Faster-Whisper，NanoPi M6 版为 RKNN GGML 量化模型）及本地安装状态。
 
 ### POST /api/admin/transcription/models/download
 Header:
@@ -436,7 +440,7 @@ Header:
 执行转录模型测试：
 1. 目标解析（读取当前管理配置中的 backend + active_model）
 2. 必要文件检查
-3. GPU 热身（5秒静音音频识别）
+3. 硬件热身（标准版为 GPU，NanoPi M6 版为 RKNN NPU，识别短静音音频）
 
 Request (optional):
 ```json

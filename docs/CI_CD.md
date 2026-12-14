@@ -2,11 +2,15 @@
 
 本文说明本项目的远程仓库策略、GitHub Actions 工作流规则、镜像标签、发行版规则，以及使用时的注意事项和常见故障处理。
 
-工作流文件：`.github/workflows/build-images.yml`
+工作流文件：
+
+- 标准版（x86_64 / NVIDIA GPU）：`.github/workflows/build-images.yml`（`main`、`dev`、`v*` 标签与 PR）
+- NanoPi M6 版（ARM64 / RKNN NPU）：`.github/workflows/build-transcription-lite.yml`（`nanopi-m6` 分支）
 
 ## 交付依据
 
-所有测试交付统一通过 `scripts/loop/dev-loop.sh ship "提交信息"`：提交并推送本次改动，等待对应 Git Hash 的 GitHub Actions 构建和镜像内全量测试成功，再部署到远程运行器并完成健康检查。
+- **标准版（`dev`）**：统一通过 `scripts/loop/dev-loop.sh ship "提交信息"` 提交、推送、等待 CI 构建与全量测试通过，再部署到远程 GPU 运行器并完成健康检查。
+- **NanoPi M6 版（`nanopi-m6`）**：统一通过 `scripts/loop/m6-loop.sh ship "提交信息"` 提交、推送、等待 ARM64 CI 构建测试与容器启动验证通过，再通过 `ssh workbox` 拉取 `sha-<提交 SHA>` 镜像更新容器、健康检查并清理旧镜像。详见 [NanoPi M6 版](NANOPI_M6.md)。
 
 - 本地构建、单测、编译检查或临时容器检查只用于开发排查，不能单独作为“测试通过”或“已验证交付”的依据。
 - `check` 只检查前置条件，`deploy` 只重新部署已有镜像，都不能替代 `ship` 的完整验证流程。
@@ -305,6 +309,8 @@ git push origin v0.1.0-beta
 | `remote-run.sh` | 通过 SSH 送到远程执行的重部署脚本，不在本机运行 |
 | `remote_key.example.json` | 凭据文件模板 |
 | `remote_key.json` | 实际凭据，已被 `.gitignore` 忽略，不提交 |
+| `m6-loop.sh` | NanoPi M6 交付循环入口（`ship` / `sync` / `deploy` / `check`） |
+| `m6-remote-run.sh` | 通过 SSH 送到 NanoPi M6 执行的更新、健康检查与旧镜像清理脚本 |
 
 ### 一条命令跑完一轮
 
