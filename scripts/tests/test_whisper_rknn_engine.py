@@ -1,5 +1,7 @@
 import io
 import json
+import os
+import sys
 import tempfile
 import unittest
 import wave
@@ -154,6 +156,81 @@ class WhisperRknnEngineTests(unittest.TestCase):
                 ],
             )
             self.assertGreaterEqual(len(progress_events), 2)
+
+    def test_large_stdout_does_not_deadlock_stderr_progress_reader(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cli_bin = root / "fake-whisper-cli"
+            backend_so = root / "libggml-rocket.so"
+            backend_so.write_bytes(b"so")
+
+            cli_bin.write_text(
+                f"#!{sys.executable}\n"
+                "import json, sys\n"
+                "out_prefix = sys.argv[sys.argv.index('-of') + 1]\n"
+                "# Write >256KB to stdout (exceeds OS pipe buffer) before stderr finishes\n"
+                "sys.stdout.write('A' * (300 * 1024) + '\\n')\n"
+                "sys.stdout.flush()\n"
+                "sys.stderr.write('whisper_backend_init: using ROCKET backend\\n')\n"
+                "sys.stderr.write('whisper_print_progress_callback: progress = 50%\\n')\n"
+                "sys.stderr.write('whisper_print_progress_callback: progress = 100%\\n')\n"
+                "sys.stderr.flush()\n"
+                "with open(out_prefix + '.json', 'w', encoding='utf-8') as f:\n"
+                "    json.dump({'transcription': [{'offsets': {'from': 0, 'to': 2000}, 'text': 'long ok'}]}, f)\n",
+                encoding="utf-8",
+            )
+            os.chmod(cli_bin, 0o755)
+
+            model_dir = root / "models" / "base-q5_1"
+            model_dir.mkdir(parents=True)
+            (model_dir / "ggml-base-q5_1.bin").write_bytes(b"ggml")
+
+            wav_src = root / "sample.wav"
+            _write_dummy_wav(wav_src, duration_sec=2.0)
+
+            progress_events = []
+            engine = rknn_mod.WhisperRknnEngine(cli_bin=str(cli_bin), backend_path=str(backend_so), threads=2)
+            with patch.object(rknn_mod, "_WHISPER_ROOT", root / "models"), \
+                 patch.object(rknn_mod, "require_rknn_environment", return_value={"ok": True}), \
+                 patch.object(rknn_mod, "_ensure_pcm16_wav", return_value=wav_src):
+                result = engine.transcribe(
+                    wav_src,
+                    model_name="base-q5_1",
+                    progress_callback=lambda done, total: progress_events.append((done, total)),
+                )
+
+            self.assertEqual(result["segments"], [{"start": 0.0, "end": 2.0, "text": "long ok"}])
+            self.assertGreaterEqual(len(progress_events), 2)
+
+    def test_nonzero_exit_falls_back_to_stdout_tail_when_stderr_empty(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cli_bin = root / "fake-whisper-fail"
+            backend_so = root / "libggml-rocket.so"
+            backend_so.write_bytes(b"so")
+
+            cli_bin.write_text(
+                f"#!{sys.executable}\n"
+                "import sys\n"
+                "sys.stdout.write('fatal stdout detail\\n')\n"
+                "sys.exit(2)\n",
+                encoding="utf-8",
+            )
+            os.chmod(cli_bin, 0o755)
+
+            model_dir = root / "models" / "base-q5_1"
+            model_dir.mkdir(parents=True)
+            (model_dir / "ggml-base-q5_1.bin").write_bytes(b"ggml")
+
+            wav_src = root / "sample.wav"
+            _write_dummy_wav(wav_src, duration_sec=1.0)
+
+            engine = rknn_mod.WhisperRknnEngine(cli_bin=str(cli_bin), backend_path=str(backend_so), threads=2)
+            with patch.object(rknn_mod, "_WHISPER_ROOT", root / "models"), \
+                 patch.object(rknn_mod, "require_rknn_environment", return_value={"ok": True}), \
+                 patch.object(rknn_mod, "_ensure_pcm16_wav", return_value=wav_src):
+                with self.assertRaisesRegex(RuntimeError, "fatal stdout detail"):
+                    engine.transcribe(wav_src, model_name="base-q5_1")
 
     def test_transcription_engine_routes_whisper_to_rknn_in_m6_mode(self):
         with patch.multiple(config, TRANSCRIPTION_LITE=True, DEFAULT_TRANSCRIPTION_BACKEND="whisper"):

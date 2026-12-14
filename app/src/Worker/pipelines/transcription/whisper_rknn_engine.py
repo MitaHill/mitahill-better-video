@@ -163,36 +163,37 @@ class WhisperRknnEngine:
             env.setdefault("ROCKET_QUANT_RESIDENT", "auto")
 
             logger.info("Running RKNN Whisper: model=%s threads=%d backend=%s", model_file.name, self._threads, self._backend_path)
-            proc = subprocess.Popen(
-                cmd,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                bufsize=1,
-                env=env,
-                cwd=str(Path(self._backend_path).parent),
-            )
-
+            stdout_path = work_dir / "whisper_stdout.log"
             stderr_lines: List[str] = []
-            try:
-                for line in proc.stderr or []:
-                    text = line.rstrip("\r\n")
-                    if text:
-                        stderr_lines.append(text)
-                    match = _PROGRESS_RE.search(text)
-                    if match and progress_callback:
-                        pct = max(0.0, min(100.0, float(match.group(1))))
-                        progress_callback(duration * (pct / 100.0), duration)
-                stdout_text = proc.stdout.read() if proc.stdout else ""
-                code = proc.wait()
-            finally:
-                if proc.stdout:
-                    proc.stdout.close()
-                if proc.stderr:
-                    proc.stderr.close()
+            # stdout 重定向到临时文件，避免长视频识别时 stdout 写满管道缓冲区导致与 stderr 读取互相阻塞死锁
+            with stdout_path.open("w+", encoding="utf-8", errors="replace") as stdout_file:
+                proc = subprocess.Popen(
+                    cmd,
+                    stdout=stdout_file,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    bufsize=1,
+                    env=env,
+                    cwd=str(Path(self._backend_path).parent),
+                )
+
+                try:
+                    for line in proc.stderr or []:
+                        text = line.rstrip("\r\n")
+                        if text:
+                            stderr_lines.append(text)
+                        match = _PROGRESS_RE.search(text)
+                        if match and progress_callback:
+                            pct = max(0.0, min(100.0, float(match.group(1))))
+                            progress_callback(duration * (pct / 100.0), duration)
+                    code = proc.wait()
+                finally:
+                    if proc.stderr:
+                        proc.stderr.close()
 
             if code != 0:
-                tail = "\n".join(stderr_lines[-20:]) or (stdout_text or "").strip()[-500:]
+                stdout_text = stdout_path.read_text(encoding="utf-8", errors="replace") if stdout_path.is_file() else ""
+                tail = "\n".join(stderr_lines[-20:]) or stdout_text.strip()[-500:]
                 raise RuntimeError(f"RKNN Whisper 执行失败 (exit={code}): {tail}")
 
             if not _rknn_backend_activated(stderr_lines):
