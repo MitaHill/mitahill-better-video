@@ -23,7 +23,7 @@
 
 1. 在 M6 创建 `/opt/better-video/`，将 `deploy/compose/docker-compose.transcription-lite.yml` 合并 `deploy/compose/docker-compose.nanopi-m6-rknn.yml` 的设备与库映射后保存为 `compose.yaml`（或启动时用 `-f` 同时指定两个文件）。
 
-   RKNN 透传项包括：`/dev/dri/renderD129`、`/dev/dma_heap/system`、宿主机 `/lib/librknnrt.so`（只读挂载）以及 `render`/`video` 组 GID。
+   RKNN 透传项包括：`/dev/dri/card1`、`/dev/dri/renderD129`、`/dev/dma_heap/system`、宿主机 `/lib/librknnrt.so`（只读挂载）以及 `render`/`video` 组 GID。
 
 2. 在 `/opt/better-video/` 创建权限为 `0600` 的 `.env`（按需填写云端密钥，管理页免密无需密码）：
 
