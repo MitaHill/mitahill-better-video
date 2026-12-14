@@ -23,7 +23,7 @@
     </div>
 
     <div class="inline-grid two">
-      <div v-if="!TRANSCRIPTION_LITE" class="field compact">
+      <div class="field compact">
         <label>转录类型</label>
         <select v-model="transcribeForm.transcribeMode" :disabled="isDisabled('transcribeMode') || transcribeForm.lowDataTransfer">
           <option v-for="item in transcribeModeOptions" :key="item.value" :value="item.value">{{ item.label }}</option>
@@ -80,7 +80,7 @@
       </select>
     </div>
 
-    <div v-if="showSourcePicker && !TRANSCRIPTION_LITE" class="field low-data-field">
+    <div v-if="showSourcePicker" class="field low-data-field">
       <label class="check-inline">
         <input
           type="checkbox"

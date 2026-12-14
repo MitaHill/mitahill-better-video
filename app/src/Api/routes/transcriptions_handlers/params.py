@@ -12,10 +12,6 @@ def apply_transcription_form_params(form):
     backend = str(form.get("transcription_backend") or config.DEFAULT_TRANSCRIPTION_BACKEND).strip().lower()
     if backend not in VALID_TRANSCRIPTION_BACKENDS:
         return None, f"不支持的转录引擎: {backend}"
-    if config.TRANSCRIPTION_LITE:
-        mode = str(form.get("transcribe_mode") or "subtitle_zip").strip().lower()
-        if mode != "subtitle_zip":
-            return None, "NanoPi M6 版只支持字幕导出"
     return parse_transcription_task_params(form), None
 
 

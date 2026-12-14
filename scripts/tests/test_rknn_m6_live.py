@@ -201,15 +201,7 @@ class NanoPiM6LiveRknnWhisperTests(unittest.TestCase):
         self.assertEqual(warmup.get("device"), "rknn_npu")
 
     def test_slice5_video_to_vtt_and_input_validation_bounds(self):
-        """切片 5：MP4 视频自动提音并走 RKNN Whisper 产出 WebVTT，同时验证非法模式与未安装模型边界。"""
-        bad_mode = requests.post(
-            f"{self.base_url}/api/transcriptions",
-            data={"transcribe_mode": "subtitled_video", "whisper_model": "base-q5_1"},
-            timeout=10,
-        )
-        self.assertEqual(bad_mode.status_code, 400)
-        self.assertIn("只支持字幕导出", bad_mode.json().get("error", ""))
-
+        """切片 5：MP4 视频自动提音并走 RKNN Whisper 产出 WebVTT，同时验证未安装模型边界。"""
         missing_model = requests.post(
             f"{self.base_url}/api/transcriptions",
             data={"transcription_backend": "whisper", "whisper_model": "medium-q5_0"},

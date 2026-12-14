@@ -39,8 +39,6 @@ def normalize_transcription_options(raw):
         backend = "whisper"
 
     mode = (options.get("transcribe_mode") or "subtitle_zip").strip().lower()
-    if config.TRANSCRIPTION_LITE and mode != "subtitle_zip":
-        raise ValueError("NanoPi M6 版只支持字幕导出")
     if mode not in VALID_TRANSCRIBE_MODES:
         mode = "subtitle_zip"
 
