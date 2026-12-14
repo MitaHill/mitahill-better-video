@@ -1,6 +1,7 @@
 import datetime
 import glob
 import logging
+import os
 import re
 import shutil
 import subprocess
@@ -12,9 +13,31 @@ from app.src.Database import gpu_metrics as db_gpu
 
 logger = logging.getLogger("GPU_METRICS")
 
-_RKNPU_DEBUG_LOAD_PATH = Path("/sys/kernel/debug/rknpu/load")
+_RKNPU_DEBUG_LOAD_CANDIDATES = (
+    Path("/run/rknpu/load"),
+    Path("/sys/kernel/debug/rknpu/load"),
+)
 _CORE_LOAD_RE = re.compile(r"Core\s*(\d+)\s*:\s*(\d+(?:\.\d+)?)\s*%", re.IGNORECASE)
 _DEVFREQ_LOAD_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)@")
+
+
+def _is_readable_file(path: Optional[Path]) -> bool:
+    if path is None:
+        return False
+    try:
+        return path.is_file() and os.access(path, os.R_OK)
+    except OSError:
+        return False
+
+
+def _find_rknpu_debug_load_path() -> Optional[Path]:
+    env_path = os.getenv("RKNN_NPU_LOAD_PATH", "").strip()
+    candidates = [Path(env_path)] if env_path else []
+    candidates.extend(_RKNPU_DEBUG_LOAD_CANDIDATES)
+    for path in candidates:
+        if _is_readable_file(path):
+            return path
+    return None
 
 
 def _find_rknpu_devfreq_load_path() -> Optional[Path]:
@@ -22,7 +45,7 @@ def _find_rknpu_devfreq_load_path() -> Optional[Path]:
         matches = sorted(glob.glob(pattern))
         for match in matches:
             path = Path(match)
-            if path.is_file():
+            if _is_readable_file(path):
                 return path
     return None
 
@@ -82,21 +105,22 @@ def parse_rknpu_devfreq_load(text: str, temperature_c: float = 0.0) -> List[Dict
 
 
 def read_rknn_npu_rows(
-    debug_load_path: Path = _RKNPU_DEBUG_LOAD_PATH,
+    debug_load_path: Optional[Path] = None,
     devfreq_load_path: Optional[Path] = None,
 ) -> List[Dict]:
     temp_c = _read_npu_temperature_c()
-    if debug_load_path.is_file():
+    resolved_debug = debug_load_path if debug_load_path is not None else _find_rknpu_debug_load_path()
+    if _is_readable_file(resolved_debug):
         try:
-            text = debug_load_path.read_text(encoding="utf-8", errors="ignore")
+            text = resolved_debug.read_text(encoding="utf-8", errors="ignore")
             rows = parse_rknpu_debug_load(text, temperature_c=temp_c)
             if rows:
                 return rows
         except Exception:
             pass
 
-    devfreq_path = devfreq_load_path or _find_rknpu_devfreq_load_path()
-    if devfreq_path is not None and devfreq_path.is_file():
+    devfreq_path = devfreq_load_path if devfreq_load_path is not None else _find_rknpu_devfreq_load_path()
+    if _is_readable_file(devfreq_path):
         try:
             text = devfreq_path.read_text(encoding="utf-8", errors="ignore")
             return parse_rknpu_devfreq_load(text, temperature_c=temp_c)
@@ -114,7 +138,7 @@ def read_rknn_npu_utilization() -> Optional[int]:
 
 
 def has_rknn_npu_metrics() -> bool:
-    return _RKNPU_DEBUG_LOAD_PATH.is_file() or _find_rknpu_devfreq_load_path() is not None
+    return _find_rknpu_debug_load_path() is not None or _find_rknpu_devfreq_load_path() is not None
 
 
 class GpuSamplerService:
