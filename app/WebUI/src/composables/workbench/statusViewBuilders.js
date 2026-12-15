@@ -1,6 +1,14 @@
+import { languageLabel } from "../../constants/transcriptionLanguages.js";
+import { TRANSCRIPTION_LITE } from "../../constants/edition.js";
+import { NODE_KIND_META } from "./workflowGraphCompiler.js";
 import { formatBool } from "./utils.js";
 
 const STAGE_LABELS = {
+  merge: "合并分段中",
+  processing: "处理中",
+  pending: "排队中",
+  failed: "失败",
+  waiting: "等待上游",
   enhance: "增强处理中",
   prepare: "准备中",
   encode: "编码中",
@@ -32,6 +40,32 @@ export const resolveStageLabel = (stage, category = "") => {
   return "";
 };
 
+export const categoryLabel = (kind) => NODE_KIND_META[kind]?.label || "子任务";
+export const codecLabel = (codec) => ({
+  h264: "H.264", h265: "H.265", hevc: "H.265", av1: "AV1", preserve: "保持原始",
+})[codec] || "原编码";
+export const containerLabel = (format) => ({
+  preserve: "保持原始", mp4: "通用视频", mkv: "多轨视频", mov: "苹果视频",
+})[format] || "其他格式";
+export const enhanceModelLabel = (name) => ({
+  "realesrgan-x4plus": "通用高清",
+  "realesrgan-x4plus-anime": "二次元",
+  "realesr-animevideov3": "二次元视频快速",
+  "realesr-general-x4v3": TRANSCRIPTION_LITE ? "通用高清（推荐）" : "通用快速",
+  "realesr-general-x4v3-int8": "通用快速",
+  "real-hat-gan-x4": "高质量真实图像",
+})[name] || "原模型";
+
+export const whisperModelLabel = (name) => {
+  const match = /^(tiny|base|small|medium|large)(?:-v(\d+))?(-turbo)?(?:-q(\d+)_\d+)?(\.en)?$/.exec(name);
+  if (!match) return "原模型";
+  const [, size, version, turbo, bits, english] = match;
+  return [
+    { tiny: "微型", base: "基础型", small: "小型", medium: "中型", large: "大型" }[size],
+    version && `第 ${version} 版`, turbo && "加速版", bits && `${bits} 位量化`, english && "英语专用",
+  ].filter(Boolean).join(" · ");
+};
+
 export const buildParamRows = (status) => {
   const params = status?.task_params || {};
   // 这里刻意做成“每类任务一张独立表”，而不是把所有字段平铺到一个超长列表。
@@ -48,9 +82,9 @@ export const buildParamRows = (status) => {
   if (params.task_category === "convert") {
     return [
       { label: "任务类别", value: "视频转换" },
-      { label: "转换类型", value: params.convert_mode || "-" },
-      { label: "输出格式", value: (params.output_format || "-").toUpperCase() },
-      { label: "视频编码", value: (params.video_codec || "-").toUpperCase() },
+      { label: "转换类型", value: params.convert_mode === "export_frames" ? "导出图片帧" : "视频转码" },
+      { label: "输出格式", value: containerLabel(params.output_format) },
+      { label: "视频编码", value: codecLabel(params.video_codec) },
       { label: "帧率", value: params.frame_rate || "保持原始" },
       { label: "反交错", value: formatBool(params.deinterlace) },
       { label: "左右颠倒", value: formatBool(params.flip_horizontal) },
@@ -66,27 +100,27 @@ export const buildParamRows = (status) => {
     const transcriptionBackend = params.transcription_backend || "whisper";
     const modeLabelMap = {
       subtitle_zip: "字幕与文本",
-      subtitled_video: "带字幕视频（单视频直出 / 批量 ZIP）",
-      subtitle_and_video_zip: "字幕与视频（统一 ZIP）",
+      subtitled_video: "带字幕视频（单视频直出 / 批量压缩包）",
+      subtitle_and_video_zip: "字幕与视频（统一压缩包）",
     };
     const providerLabelMap = {
       none: "不启用",
-      openai_compatible: "OpenAI 兼容",
+      openai_compatible: "兼容接口",
     };
     return [
       { label: "任务类别", value: "视频转录" },
-      { label: "转录引擎", value: transcriptionBackend === "elevenlabs" ? "ElevenLabs Scribe v2" : "Faster-Whisper" },
-      { label: "转录类型", value: modeLabelMap[params.transcribe_mode] || params.transcribe_mode || "-" },
-      { label: "字幕格式", value: (params.subtitle_format || "-").toUpperCase() },
-      ...(transcriptionBackend === "whisper" ? [{ label: "Whisper 模型", value: params.whisper_model || "-" }] : []),
-      { label: "语言", value: params.language || "auto" },
-      { label: "翻译到", value: params.translate_to || "-" },
-      { label: "翻译提供器", value: providerLabelMap[params.translator_provider] || params.translator_provider || "-" },
+      { label: "转录引擎", value: transcriptionBackend === "elevenlabs" ? "ElevenLabs" : "Whisper" },
+      { label: "转录类型", value: modeLabelMap[params.transcribe_mode] || "-" },
+      { label: "字幕格式", value: params.subtitle_format === "vtt" ? "网页字幕" : "通用字幕" },
+      ...(transcriptionBackend === "whisper" ? [{ label: "Whisper 模型", value: whisperModelLabel(params.whisper_model) }] : []),
+      { label: "语言", value: languageLabel(params.language || "auto") },
+      { label: "翻译到", value: languageLabel(params.translate_to) },
+      { label: "翻译提供器", value: providerLabelMap[params.translator_provider] || "-" },
       ...(transcriptionBackend === "whisper"
         ? [
             { label: "温度", value: params.temperature ?? "-" },
-            { label: "Beam Size", value: params.beam_size ?? "-" },
-            { label: "Best Of", value: params.best_of ?? "-" },
+            { label: "搜索宽度", value: params.beam_size ?? "-" },
+            { label: "候选数量", value: params.best_of ?? "-" },
           ]
         : []),
       { label: "最大行宽", value: params.max_line_chars ?? "-" },
@@ -95,13 +129,13 @@ export const buildParamRows = (status) => {
 
   return [
     { label: "任务类别", value: "视频增强" },
-    { label: "输入类型", value: params.input_type || "-" },
-    { label: "模型", value: params.model_name || "-" },
-    { label: "放大倍率", value: params.upscale ? `${params.upscale}x` : "-" },
+    { label: "输入类型", value: params.input_type === "Image" ? "图片" : "视频" },
+    { label: "模型", value: enhanceModelLabel(params.model_name) },
+    { label: "放大倍率", value: params.upscale ? `${params.upscale} 倍` : "-" },
     { label: "切片大小", value: params.tile ?? "-" },
     { label: "降噪强度", value: params.denoise_strength ?? "-" },
-    { label: "输出编码", value: params.output_codec ? params.output_codec.toUpperCase() : "-" },
-    { label: "CRF 质量", value: params.crf ?? "-" },
+    { label: "输出编码", value: codecLabel(params.output_codec) },
+    { label: "编码质量", value: params.crf ?? "-" },
   ];
 };
 
@@ -134,4 +168,4 @@ const STATUS_LABELS = {
   SKIPPED: "已跳过",
 };
 
-export const statusText = (status) => STATUS_LABELS[status] || status || "-";
+export const statusText = (status) => STATUS_LABELS[status] || "未知状态";

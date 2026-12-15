@@ -1,43 +1,35 @@
 import { ref } from "vue";
-import { CATEGORY_PATH, DEFAULT_CATEGORY, getCategoryByPath } from "../../constants/workbench";
+import { CATEGORY_PATH, DEFAULT_CATEGORY, getCategoryByPath } from "../../constants/workbench.js";
 
 export const useWorkbenchCategory = () => {
   const activeCategory = ref(DEFAULT_CATEGORY);
-
-  const switchCategory = (category) => {
-    const safeCategory = Object.prototype.hasOwnProperty.call(CATEGORY_PATH, category) ? category : DEFAULT_CATEGORY;
-    activeCategory.value = safeCategory;
-    const targetPath = CATEGORY_PATH[safeCategory] || CATEGORY_PATH[DEFAULT_CATEGORY];
-    if (window.location.pathname !== targetPath) {
-      window.history.pushState({ category: safeCategory }, "", targetPath);
-    }
-  };
+  const chainId = ref("");
 
   const syncCategoryFromPath = () => {
-    activeCategory.value = getCategoryByPath(window.location.pathname);
-    const targetPath = CATEGORY_PATH[activeCategory.value] || CATEGORY_PATH[DEFAULT_CATEGORY];
-    if (window.location.pathname !== targetPath) {
-      window.history.replaceState({ category: activeCategory.value }, "", targetPath);
-    }
+    const { pathname, search } = window.location;
+    activeCategory.value = getCategoryByPath(pathname);
+    const id = new URLSearchParams(search).get("id");
+    chainId.value = activeCategory.value === "chain" && /^\d{4}$/.test(id) ? id : "";
+    const path = CATEGORY_PATH[activeCategory.value];
+    if (pathname !== path) window.history.replaceState({}, "", path + search);
   };
 
-  const onPopState = () => {
+  const navigate = (path) => {
+    if (window.location.pathname + window.location.search !== path) window.history.pushState({}, "", path);
     syncCategoryFromPath();
   };
+
+  const switchCategory = (category) => {
+    if (category === activeCategory.value) return;
+    navigate(Object.hasOwn(CATEGORY_PATH, category) ? CATEGORY_PATH[category] : CATEGORY_PATH[DEFAULT_CATEGORY]);
+  };
+  const openChain = (id) => navigate(id ? `/chain?id=${id}` : "/chain");
 
   const initCategoryRouting = () => {
     syncCategoryFromPath();
-    window.addEventListener("popstate", onPopState);
+    window.addEventListener("popstate", syncCategoryFromPath);
   };
 
-  const disposeCategoryRouting = () => {
-    window.removeEventListener("popstate", onPopState);
-  };
-
-  return {
-    activeCategory,
-    switchCategory,
-    initCategoryRouting,
-    disposeCategoryRouting,
-  };
+  const disposeCategoryRouting = () => window.removeEventListener("popstate", syncCategoryFromPath);
+  return { activeCategory, chainId, openChain, switchCategory, initCategoryRouting, disposeCategoryRouting };
 };

@@ -1,4 +1,5 @@
-import { computed, reactive, ref } from "vue";
+import { computed, reactive, ref, watch } from "vue";
+import { useWorkflowRuntime } from "./useWorkflowRuntime.js";
 import { io } from "socket.io-client";
 import { buildParamRows, buildProgressDetails, resolveStatusClass } from "./statusViewBuilders.js";
 import { requestTaskResume } from "./utils.js";
@@ -6,7 +7,8 @@ import { requestTaskResume } from "./utils.js";
 const SOCKET_RETRY_LIMIT = 3;
 const SOCKET_RETRY_DELAY_MS = 30000;
 
-export const useWorkbenchStatus = ({ parseJsonSafe }) => {
+export const useWorkbenchStatus = ({ parseJsonSafe, openChain }) => {
+  const runtime = useWorkflowRuntime();
   const taskIds = ref([]);
   const statusQuery = ref("");
   const status = ref(null);
@@ -150,7 +152,7 @@ export const useWorkbenchStatus = ({ parseJsonSafe }) => {
     const w = status.value.video_info.width || "?";
     const h = status.value.video_info.height || "?";
     if (w === "?" && h === "?") return "-";
-    return `${w}x${h}`;
+    return `${w} × ${h}`;
   });
 
   const paramRows = computed(() => buildParamRows(status.value));
@@ -181,21 +183,43 @@ export const useWorkbenchStatus = ({ parseJsonSafe }) => {
     img.src = url;
   };
 
-  const joinRoom = (taskId = statusQuery.value) => {
-    if (socket && taskId) {
-      socket.emit("join", { task_id: taskId });
-    }
+  // 查询普通任务时仍保留画布订阅；输入框编辑不会改变任何房间。
+  let queryRoom = "";
+  let rooms = new Set();
+  const syncRooms = () => {
+    if (!socket?.connected) return;
+    const next = new Set([queryRoom, runtime.activeChainId.value].filter(Boolean));
+    for (const task_id of rooms) if (!next.has(task_id)) socket.emit("leave", { task_id });
+    for (const task_id of next) if (!rooms.has(task_id)) socket.emit("join", { task_id });
+    rooms = next;
   };
+  const joinRoom = (id = statusQuery.value) => {
+    queryRoom = id;
+    syncRooms();
+  };
+
+  watch(runtime.activeChainId, (id, previous) => {
+    if (id) {
+      queryRoom = "";
+      setStatusQuery(id);
+      status.value = runtime.batch.value;
+      statusError.value = "";
+      resetLive();
+    } else if (status.value?.batch_id === previous) {
+      status.value = null;
+    }
+    syncRooms();
+  }, { flush: "sync" });
 
   const fetchStatus = async () => {
     statusError.value = "";
     const targetId = statusQuery.value;
     if (!targetId) {
-      statusError.value = "请输入 4 位数字任务 ID。";
+      statusError.value = "请输入 4 位数字任务编号。";
       return;
     }
     if (targetId.length !== 4) {
-      statusError.value = "任务 ID 必须是 4 位数字。";
+      statusError.value = "任务编号 必须是 4 位数字。";
       return;
     }
 
@@ -208,13 +232,23 @@ export const useWorkbenchStatus = ({ parseJsonSafe }) => {
         const err = await parseJsonSafe(res);
         if (reqSeq !== fetchRequestSeq) return;
         if (res.status === 404 || err.error_code === "task_not_found" || err.error_code === "batch_not_found") {
-          throw new Error(err.hint || "没有找到这个任务。请确认 4 位任务 ID 是否正确，或该任务已经被系统清理。");
+          throw new Error(err.hint || "没有找到这个任务。请确认 4 位任务编号 是否正确，或该任务已经被系统清理。");
         }
         throw new Error(err.error || "查询任务状态失败，请稍后重试。");
       }
 
       const payload = await parseJsonSafe(res);
       if (reqSeq !== fetchRequestSeq) return;
+      if (payload.is_batch && payload.task_category === "chain") {
+        const id = String(payload.batch_id || targetId);
+        joinRoom("");
+        if (runtime.activeChainId.value === id && runtime.onFrame(payload)) {
+          status.value = payload;
+        } else {
+          openChain(id);
+        }
+        return;
+      }
       status.value = payload;
       if (lastPreviewId.value !== targetId) {
         preview.original = "";
@@ -248,9 +282,13 @@ export const useWorkbenchStatus = ({ parseJsonSafe }) => {
     statusError.value = "";
     try {
       await requestTaskResume(taskId, parseJsonSafe);
-      if (statusQuery.value === displayedId) await fetchStatus();
+      const chainId = runtime.activeChainId.value;
+      if (chainId && runtime.batch.value.children?.some((child) => child.task_id === taskId)) {
+        const response = await fetch(`/api/batches/${chainId}`);
+        if (response.ok) onFrame(await parseJsonSafe(response));
+      } else if (statusQuery.value === displayedId && !status.value?.is_batch) await fetchStatus();
     } catch (error) {
-      if (statusQuery.value === displayedId) statusError.value = error.message;
+      statusError.value = error.message;
     } finally {
       resumePending.delete(taskId);
     }
@@ -268,6 +306,7 @@ export const useWorkbenchStatus = ({ parseJsonSafe }) => {
   const setStatusQuery = (value) => {
     const nextValue = normalizeTaskId(value);
     if (nextValue !== statusQuery.value) {
+      fetchRequestSeq += 1;
       resetLive();
       lastPreviewFrame.value = 0;
     }
@@ -275,7 +314,10 @@ export const useWorkbenchStatus = ({ parseJsonSafe }) => {
   };
 
   const onFrame = (payload) => {
-    if (!payload || payload.task_id !== statusQuery.value) return;
+    if (!payload) return;
+    if (payload.task_category === "chain" && payload.is_batch) {
+      if (!runtime.onFrame(payload) || status.value?.batch_id !== runtime.activeChainId.value) return;
+    } else if (payload.task_id !== queryRoom || payload.task_id !== status.value?.task_id) return;
 
     if (payload.is_batch) {
       /*
@@ -316,7 +358,7 @@ export const useWorkbenchStatus = ({ parseJsonSafe }) => {
 
     if (status.value) {
       if (payload.progress !== undefined && payload.progress !== null) {
-        status.value.progress = Number(payload.progress) || status.value.progress || 0;
+        status.value.progress = toNumber(payload.progress, status.value.progress);
       }
       if (payload.status) {
         status.value.status = String(payload.status || "").trim().toUpperCase();
@@ -368,7 +410,8 @@ export const useWorkbenchStatus = ({ parseJsonSafe }) => {
     socket.on("connect", () => {
       connectErrorCount = 0;
       socketErrorShown = false;
-      joinRoom();
+      rooms.clear();
+      syncRooms();
     });
     socket.on("connect_error", () => {
       connectErrorCount += 1;
@@ -388,6 +431,7 @@ export const useWorkbenchStatus = ({ parseJsonSafe }) => {
   };
 
   return {
+    runtime,
     taskIds,
     statusQuery,
     status,

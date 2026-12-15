@@ -1,4 +1,5 @@
 import sqlite3
+import shutil
 import json
 import datetime
 import logging
@@ -10,6 +11,7 @@ from pathlib import Path
 logger = logging.getLogger("DB")
 DB_PATH = Path(os.getenv("DB_PATH", "/workspace/storage/data/tasks.db"))
 
+TASK_ROOTS = (Path("/workspace/storage/upload"), Path("/workspace/storage/output"))
 DEFAULT_BUSY_TIMEOUT_MS = 30000
 # 日志、GPU 采样这类“可丢”的写入用短超时：主进程跑在 eventlet 上，
 # sqlite 的等锁是 C 层阻塞，等满 30s 会把整个事件循环连同 Web 服务一起冻住。
@@ -161,6 +163,8 @@ def init_db():
         if "branch" not in {row[1] for row in c.execute("PRAGMA table_info(task_chain_edges)")}:
             c.execute("ALTER TABLE task_chain_edges ADD COLUMN branch TEXT")
         c.execute("CREATE INDEX IF NOT EXISTS idx_task_chain_edges_child ON task_chain_edges(child_task_id)")
+        from . import workflows
+        workflows.init_tables(conn)
         conn.commit()
         conn.close()
         from . import app_logs
@@ -187,7 +191,7 @@ def create_task(
         logger.info(f"Creating new task: {task_id} from {client_ip}")
     category = task_category or task_params.get("task_category") or "enhance"
     initial_status = str(status or "PENDING").strip().upper()
-    initial_message = "Waiting for previous step" if initial_status == "WAITING" else "Waiting to start"
+    initial_message = "等待上游节点" if initial_status == "WAITING" else "排队等待开始"
     conn = connection if connection is not None else get_connection()
     c = conn.cursor()
     c.execute("""INSERT INTO task_queue
@@ -223,48 +227,71 @@ def get_batch(batch_id):
     return dict(row) if row else None
 
 
-def _batch_id_available(batch_id):
-    if get_task(batch_id):
-        return False
-    if get_batch(batch_id):
-        return False
-    return True
+NORMAL_BATCH_RANGE = range(9500, 9950)
+WORKFLOW_BATCH_RANGE = range(9950, 9991)
 
 
-def new_batch_id():
-    # 9500-9999 留给批次任务，普通任务只使用前面的号码段
-    for index in range(9_500, 10_000):
-        batch_id = f"{index:04d}"
-        if _batch_id_available(batch_id):
-            return batch_id
-    raise RuntimeError("failed to allocate a unique 4-digit batch id")
+class BatchIdPoolExhausted(RuntimeError):
+    def __init__(self, batch_category, pool):
+        self.batch_category = batch_category
+        self.capacity = len(pool)
+        self.range_start = pool.start
+        self.range_end = pool[-1]
+        super().__init__(f"批次编号已满（{self.range_start}–{self.range_end}）")
+
+
+def _occupied_ids(connection, pool):
+    bounds = (str(pool.start), str(pool[-1]))
+    rows = connection.execute(
+        """SELECT batch_id FROM task_batches WHERE batch_id BETWEEN ? AND ?
+           UNION SELECT task_id FROM task_queue WHERE task_id BETWEEN ? AND ?""",
+        bounds + bounds,
+    )
+    return {row[0] for row in rows}
+
+
+def new_batch_id(batch_category, connection):
+    if not connection.in_transaction:
+        connection.execute("BEGIN IMMEDIATE")
+    pool = WORKFLOW_BATCH_RANGE if batch_category == "chain" else NORMAL_BATCH_RANGE
+    occupied = _occupied_ids(connection, pool)
+    for number in pool:
+        if str(number) not in occupied:
+            return str(number)
+    raise BatchIdPoolExhausted(batch_category, pool)
+
+
+def get_workflow_pool_status():
+    pool = WORKFLOW_BATCH_RANGE
+    with closing(get_connection()) as conn:
+        used = len(_occupied_ids(conn, pool).intersection(map(str, pool)))
+    return dict(capacity=len(pool), used=used, available=len(pool) - used,
+                range_start=pool.start, range_end=pool[-1])
 
 
 def create_batch(batch_category, connection=None):
-    batch_id = new_batch_id()
+    if connection is None:
+        with closing(get_connection()) as conn, conn:
+            return create_batch(batch_category, connection=conn)
+    batch_id = new_batch_id(batch_category, connection)
     now = datetime.datetime.now()
-    conn = connection if connection is not None else get_connection()
-    c = conn.cursor()
-    c.execute(
+    connection.execute(
         """INSERT INTO task_batches (batch_id, batch_category, created_at, updated_at)
            VALUES (?, ?, ?, ?)""",
         (batch_id, batch_category, now, now),
     )
-    if connection is None:
-        conn.commit()
-        conn.close()
     return batch_id
 
 
-def add_batch_item(batch_id, task_id, task_category, item_label="", connection=None):
+def add_batch_item(batch_id, task_id, task_category, item_label="", connection=None, node_id=None):
     conn = connection if connection is not None else get_connection()
     c = conn.cursor()
     now = datetime.datetime.now()
     c.execute(
         """INSERT OR REPLACE INTO task_batch_items
-           (batch_id, task_id, task_category, item_label, created_at)
-           VALUES (?, ?, ?, ?, ?)""",
-        (batch_id, task_id, task_category, item_label, now),
+           (batch_id, task_id, task_category, item_label, created_at, node_id)
+           VALUES (?, ?, ?, ?, ?, ?)""",
+        (batch_id, task_id, task_category, item_label, now, node_id),
     )
     c.execute("UPDATE task_batches SET updated_at = ? WHERE batch_id = ?", (now, batch_id))
     if connection is None:
@@ -272,22 +299,24 @@ def add_batch_item(batch_id, task_id, task_category, item_label="", connection=N
         conn.close()
 
 
-def list_batch_items(batch_id):
-    conn = get_connection()
-    conn.row_factory = sqlite3.Row
-    c = conn.cursor()
+def list_batch_items(batch_id, connection=None):
+    if connection is None:
+        with closing(get_connection()) as conn:
+            return list_batch_items(batch_id, conn)
+    c = connection.cursor()
+    c.row_factory = sqlite3.Row
     c.execute(
-        """SELECT bi.batch_id, bi.task_id, bi.task_category, bi.item_label, bi.created_at,
-                  tq.status, tq.progress, tq.message, tq.result_path, tq.updated_at
+        """SELECT bi.batch_id, bi.task_id, bi.task_category, bi.item_label, bi.created_at, bi.node_id,
+                  tq.status, tq.progress, tq.message, tq.result_path, tq.updated_at, tq.retry_count,
+                  tq.max_retries, tq.stage, tq.unit_done, tq.unit_total, tq.unit_label,
+                  CASE WHEN bi.task_category='condition' THEN tq.video_info END AS condition_info
            FROM task_batch_items bi
            LEFT JOIN task_queue tq ON tq.task_id = bi.task_id
            WHERE bi.batch_id = ?
            ORDER BY COALESCE(tq.chain_step, 999999) ASC, bi.created_at ASC, bi.task_id ASC""",
         (batch_id,),
     )
-    rows = c.fetchall()
-    conn.close()
-    return [dict(row) for row in rows]
+    return [dict(row) for row in c]
 
 
 def summarize_batch_status(children):
@@ -314,17 +343,8 @@ def get_task_batch_id(task_id):
     return row[0] if row else None
 
 
-def delete_batch(batch_id):
-    conn = get_connection()
-    c = conn.cursor()
-    # 只删除批次关系，子任务和文件由上层批量删除流程处理
-    c.execute("DELETE FROM task_batch_items WHERE batch_id = ?", (batch_id,))
-    c.execute("DELETE FROM task_batches WHERE batch_id = ?", (batch_id,))
-    conn.commit()
-    conn.close()
-
 def update_task_status(task_id, status, progress=None, message=None, *, expected_status=None,
-                       result_path=None, video_info=None):
+                       result_path=None, video_info=None, stage=None, unit_done=0, unit_total=0, unit_label=""):
     logger.debug(f"Updating Task {task_id}: {status} ({progress}%) - {message}")
     conn = get_connection()
     c = conn.cursor()
@@ -345,6 +365,9 @@ def update_task_status(task_id, status, progress=None, message=None, *, expected
             progress = None
         updates = ["status = ?", "updated_at = ?"]
         params = [status, datetime.datetime.now()]
+        if stage is not None and not cancel_requested:
+            updates.extend(["stage = ?", "unit_done = ?", "unit_total = ?", "unit_label = ?"])
+            params.extend([stage, unit_done, unit_total, unit_label])
         if progress is not None:
             updates.append("progress = ?")
             params.append(progress)
@@ -400,7 +423,8 @@ def requeue_task_for_retry(task_id, reason):
         cursor = conn.execute(
             """UPDATE task_queue
                SET retry_count = retry_count + 1, status = 'PENDING', progress = 0,
-                   message = ?, result_path = NULL, updated_at = ?
+                   message = ?, result_path = NULL, stage = NULL, unit_done = 0, unit_total = 0,
+                   unit_label = '', updated_at = ?
                WHERE task_id = ? AND status = 'FAILED' AND retry_count < max_retries
                  AND NOT EXISTS (SELECT 1 FROM task_control
                                  WHERE task_id = ? AND cancel_requested = 1)""",
@@ -445,93 +469,64 @@ def update_task_video_info(task_id, video_info):
     conn.commit()
     conn.close()
 
-def delete_task(task_id):
-    logger.info(f"Deleting task and all associated files: {task_id}")
-    task = get_task(task_id)
-    result_paths = []
-    # 控制节点透传输入路径，文件由上传任务或生成该结果的任务持有。
-    if task and task.get("result_path") and task.get("task_category") not in {"condition", "gate"}:
-        result_paths.append(Path(task["result_path"]))
-
-    conn = get_connection()
-    c = conn.cursor()
-    c.execute("DELETE FROM task_queue WHERE task_id = ?", (task_id,))
-    c.execute("DELETE FROM task_progress WHERE task_id = ?", (task_id,))
-    c.execute("DELETE FROM segment_progress WHERE task_id = ?", (task_id,))
-    c.execute("DELETE FROM task_control WHERE task_id = ?", (task_id,))
-    c.execute("DELETE FROM task_batch_items WHERE task_id = ?", (task_id,))
-    c.execute(
-        """DELETE FROM task_batches
-           WHERE NOT EXISTS (
-               SELECT 1 FROM task_batch_items bi WHERE bi.batch_id = task_batches.batch_id
-           )"""
-    )
-    conn.commit()
-    conn.close()
-    
-    output_root = Path("/workspace/storage/output")
-    upload_root = Path("/workspace/storage/upload")
-    run_dir = output_root / f"run_{task_id}"
-    import shutil
-    if run_dir.exists():
-        logger.debug(f"Removing run dir: {run_dir}")
-        shutil.rmtree(run_dir, ignore_errors=True)
-    upload_dir = upload_root / f"run_{task_id}"
-    if upload_dir.exists():
-        logger.debug(f"Removing upload dir: {upload_dir}")
-        shutil.rmtree(upload_dir, ignore_errors=True)
-            
-    for path in set(result_paths):
-        if path.is_file():
-            logger.debug(f"Removing result file: {path}")
-            try: path.unlink()
-            except: pass
+def delete_task_rows(conn, task_ids):
+    # 旧库的边表可能没有 ON DELETE CASCADE，显式删除两端引用。
+    for table, column in (
+        ("task_chain_edges", "parent_task_id"), ("task_chain_edges", "child_task_id"),
+        ("task_progress", "task_id"), ("segment_progress", "task_id"),
+        ("task_control", "task_id"), ("task_batch_items", "task_id"), ("task_queue", "task_id"),
+    ):
+        conn.executemany(f"DELETE FROM {table} WHERE {column} = ?", ((i,) for i in task_ids))
 
 
-def delete_tasks(task_ids):
-    safe_ids = [str(task_id).strip() for task_id in task_ids if str(task_id).strip()]
-    if not safe_ids:
-        return
-
-    logger.warning(f"Deleting {len(safe_ids)} tasks and associated files")
-    conn = get_connection()
-    conn.row_factory = sqlite3.Row
-    c = conn.cursor()
-    tasks = []
-    for start in range(0, len(safe_ids), 500):
-        chunk = safe_ids[start:start + 500]
-        placeholders = ",".join("?" for _ in chunk)
-        c.execute(f"SELECT * FROM task_queue WHERE task_id IN ({placeholders})", chunk)
-        tasks.extend(dict(row) for row in c.fetchall())
-        for table in ("task_queue", "task_progress", "segment_progress", "task_control", "task_batch_items"):
-            c.execute(f"DELETE FROM {table} WHERE task_id IN ({placeholders})", chunk)
-    c.execute(
-        """DELETE FROM task_batches
-           WHERE NOT EXISTS (
-               SELECT 1 FROM task_batch_items bi WHERE bi.batch_id = task_batches.batch_id
-           )"""
-    )
-    conn.commit()
-    conn.close()
-
-    output_root = Path("/workspace/storage/output")
-    upload_root = Path("/workspace/storage/upload")
-    import shutil
-    result_paths = []
+def cleanup_task_files(tasks):
+    # 只用删除事务取得的子任务路径。最后释放目录，避免新任务复用编号后再按旧路径删文件。
     for task in tasks:
-        task_id = task.get("task_id")
-        if task.get("result_path") and task.get("task_category") not in {"condition", "gate"}:
-            result_paths.append(Path(task["result_path"]))
-        for root in (output_root, upload_root):
-            run_dir = root / f"run_{task_id}"
-            if run_dir.exists():
-                shutil.rmtree(run_dir, ignore_errors=True)
-    for path in set(result_paths):
-        if path.is_file():
+        if task["result_path"] and task["task_category"] not in {"condition", "gate"}:
+            path = Path(task["result_path"])
             try:
-                path.unlink()
-            except Exception:
-                pass
+                if path.is_file():
+                    path.unlink()
+            except OSError:
+                logger.warning("无法删除结果文件 %s", path, exc_info=True)
+    for task in tasks:
+        for root in TASK_ROOTS:
+            shutil.rmtree(root / f"run_{task['task_id']}", ignore_errors=True)
+
+
+def delete_task(task_id, *, require_finished=False):
+    delete_tasks([task_id], require_finished=require_finished)
+
+
+def delete_tasks(task_ids, *, require_finished=False):
+    tasks = []
+    batches = set()
+    with closing(get_connection()) as conn, conn:
+        conn.row_factory = sqlite3.Row
+        conn.execute("BEGIN IMMEDIATE")
+        for task_id in task_ids:
+            task = conn.execute(
+                """SELECT tq.task_id, tq.task_category, tq.result_path, tq.status, b.batch_id, b.batch_category
+                   FROM task_queue tq LEFT JOIN task_batch_items i ON tq.task_id=i.task_id
+                   LEFT JOIN task_batches b ON i.batch_id=b.batch_id WHERE tq.task_id=?""", (task_id,),
+            ).fetchone()
+            if not task:
+                if require_finished:
+                    raise ValueError("task not found")
+                continue
+            if task["batch_category"] == "chain":
+                raise ValueError("工作流子任务不可单独删除，请删除整个工作流")
+            if require_finished and task["status"] not in {"COMPLETED", "FAILED", "SKIPPED"}:
+                raise ValueError("仅可删除已完成、失败或跳过的任务")
+            tasks.append(task)
+            if task["batch_id"]:
+                batches.add(task["batch_id"])
+        delete_task_rows(conn, [task["task_id"] for task in tasks])
+        conn.executemany("""DELETE FROM task_batches WHERE batch_id=? AND NOT EXISTS
+                            (SELECT 1 FROM task_batch_items WHERE batch_id=task_batches.batch_id)""",
+                         ((batch_id,) for batch_id in batches))
+    cleanup_task_files(tasks)
+
 
 def get_next_task_atomic():
     logger.debug("Checking for next pending task...")
@@ -553,7 +548,7 @@ def get_next_task_atomic():
         if row:
             task_id = row['task_id']
             c.execute(
-                "UPDATE task_queue SET status = 'PROCESSING', message = 'Initializing...', updated_at = ? WHERE task_id = ?",
+                "UPDATE task_queue SET status = 'PROCESSING', message = '正在初始化', updated_at = ? WHERE task_id = ?",
                 (datetime.datetime.now(), task_id),
             )
             conn.commit()
@@ -578,27 +573,18 @@ def cleanup_old_tasks(hours_ttl):
     
     conn = get_connection()
     c = conn.cursor()
-    c.execute("""SELECT task_id FROM task_queue 
-                 WHERE (status IN ('COMPLETED', 'FAILED', 'SKIPPED') AND COALESCE(updated_at, created_at) < ?)
-                 OR (COALESCE(updated_at, created_at) < ?)""", (finished_cutoff, stuck_cutoff))
+    # 工作流按整批管理，不能按单个节点的完成时间清理。
+    c.execute("""SELECT task_id FROM task_queue
+                 WHERE ((status IN ('COMPLETED', 'FAILED', 'SKIPPED') AND COALESCE(updated_at, created_at) < ?)
+                        OR COALESCE(updated_at, created_at) < ?)
+                   AND NOT EXISTS (SELECT 1 FROM task_batch_items i JOIN task_batches b USING(batch_id)
+                                   WHERE i.task_id=task_queue.task_id AND b.batch_category='chain')""",
+              (finished_cutoff, stuck_cutoff))
     rows = c.fetchall()
     conn.close()
-    
     if rows:
-        logger.info(f"Starting cleanup of {len(rows)} tasks...")
-        for row in rows:
-            delete_task(row[0])
+        delete_tasks([row[0] for row in rows])
 
-    conn = get_connection()
-    c = conn.cursor()
-    c.execute(
-        """DELETE FROM task_batches
-           WHERE NOT EXISTS (
-               SELECT 1 FROM task_batch_items bi WHERE bi.batch_id = task_batches.batch_id
-           )"""
-    )
-    conn.commit()
-    conn.close()
 
 def upsert_task_progress(task_id, total_frames, total_segments):
     conn = get_connection()
@@ -684,6 +670,9 @@ def _ensure_columns(conn):
     c = conn.cursor()
     c.execute("PRAGMA table_info(task_queue)")
     columns = {row[1] for row in c.fetchall()}
+    for name, kind in (("stage", "TEXT"), ("unit_done", "INTEGER"), ("unit_total", "INTEGER"), ("unit_label", "TEXT")):
+        if name not in columns:
+            c.execute(f"ALTER TABLE task_queue ADD COLUMN {name} {kind}")
     if "updated_at" not in columns:
         c.execute("ALTER TABLE task_queue ADD COLUMN updated_at DATETIME")
     if "task_category" not in columns:
@@ -761,7 +750,7 @@ def release_waiting_chain_task(task_id, task_params, video_info):
             cursor = conn.execute(
                 """UPDATE task_queue
                    SET task_params = ?, video_info = ?, status = 'PENDING', progress = 0,
-                       message = 'Waiting to start', updated_at = ?
+                       message = '排队等待开始', updated_at = ?
                    WHERE task_id = ? AND status = 'WAITING'
                      AND NOT EXISTS (SELECT 1 FROM task_control
                                      WHERE task_id = ? AND cancel_requested = 1)""",

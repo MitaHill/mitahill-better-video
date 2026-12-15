@@ -42,8 +42,8 @@ def process_enhancement_task(task):
         )
 
     try:
-        db.update_task_status(task_id, "PROCESSING", 0, "Initializing...")
-        _emit_status(0, "Initializing...", "prepare")
+        db.update_task_status(task_id, "PROCESSING", 0, "正在初始化", stage="prepare")
+        _emit_status(0, "正在初始化", "prepare")
         params = json.loads(task['task_params'])
         video_info = json.loads(task.get('video_info') or "{}")
         output_root = Path("/workspace/storage/output")
@@ -61,8 +61,8 @@ def process_enhancement_task(task):
         if not input_path.exists():
             raise FileNotFoundError(f"Input missing: {params['filename']}")
 
-        db.update_task_status(task_id, "PROCESSING", 5, "Loading Model...")
-        _emit_status(5, "Loading Model...", "prepare")
+        db.update_task_status(task_id, "PROCESSING", 5, "正在加载模型", stage="prepare")
+        _emit_status(5, "正在加载模型", "prepare")
         upsampler = build_model(
             params['model_name'], params['upscale'], params['tile'],
             params.get('tile_pad', 10), params.get('fp16', True),
@@ -101,8 +101,8 @@ def process_enhancement_task(task):
                 total_frames = max(1, int(round(get_video_duration(input_path) * get_video_fps(input_path))))
             db.upsert_task_progress(task_id, total_frames, 0)
             if duration > config.SEGMENT_TIME_SECONDS:
-                db.update_task_status(task_id, "PROCESSING", 10, "Splitting Video...")
-                _emit_status(10, "Splitting Video...", "prepare")
+                db.update_task_status(task_id, "PROCESSING", 10, "正在分割视频", stage="prepare")
+                _emit_status(10, "正在分割视频", "prepare")
                 logger.info("Segmenting video: %.2fs per segment", config.SEGMENT_TIME_SECONDS)
                 segments_dir = run_dir / "segments"
                 segments_dir.mkdir(exist_ok=True)
@@ -143,7 +143,7 @@ def process_enhancement_task(task):
                         db.upsert_segment(task_id, segment_key, i + 1, start_frame, end_frame, seg_frames)
                         out_s_path = segments_dir / f"{s_path.stem}_sr.mp4"
                         prog = 10 + int((i / len(segs)) * 80)
-                        db.update_task_status(task_id, "PROCESSING", prog, f"Processing Part {i+1}/{len(segs)}...")
+                        db.update_task_status(task_id, "PROCESSING", prog, f"正在处理分段 {i+1}/{len(segs)}")
                         
                         from app.src.Media.segmenter import process_video_with_model
                         p_base = 10 + int(i * segment_scale)
@@ -173,7 +173,7 @@ def process_enhancement_task(task):
                         f.write(f"file 'segments/{out_s_path.name}'\n")
                         cumulative_frames += seg_frames
                 
-                db.update_task_status(task_id, "PROCESSING", 95, "Merging Parts...")
+                db.update_task_status(task_id, "PROCESSING", 95, "正在合并分段", stage="merge")
                 output_codec = normalize_output_codec(params.get("output_codec"))
                 if not output_codec:
                     if config.TRANSCRIPTION_LITE:
@@ -208,7 +208,7 @@ def process_enhancement_task(task):
                         run_ffmpeg(fallback_cmd)
                 shutil.rmtree(segments_dir, ignore_errors=True)
             else:
-                db.update_task_status(task_id, "PROCESSING", 20, "Upscaling Video...")
+                db.update_task_status(task_id, "PROCESSING", 20, "正在增强视频", stage="enhance")
                 logger.info("Processing video in a single pass.")
                 from app.src.Media.segmenter import process_video_with_model
                 segment_key = f"full_1_{total_frames}"
@@ -238,7 +238,7 @@ def process_enhancement_task(task):
                     )
 
         else:
-            db.update_task_status(task_id, "PROCESSING", 50, "Upscaling Image...")
+            db.update_task_status(task_id, "PROCESSING", 50, "正在增强图片", stage="enhance")
             img = Image.open(input_path).convert("RGB")
             output, _ = upsampler.enhance(np.array(img)[:,:,::-1], outscale=params['upscale'])
             out_img = Image.fromarray(output[:,:,::-1])
@@ -250,7 +250,7 @@ def process_enhancement_task(task):
             set_preview_from_path(task_id, "upscaled", run_dir / "preview_upscaled.jpg", 1)
 
         db.update_task_result(task_id, results_dir / out_name)
-        db.update_task_status(task_id, "COMPLETED", 100, f"Completed: {out_name}")
+        db.update_task_status(task_id, "COMPLETED", 100, f"处理完成：{out_name}")
         send_event(
             {
                 "task_id": task_id,

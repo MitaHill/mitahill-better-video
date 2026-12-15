@@ -118,7 +118,7 @@ test("compileGraphToChain rejects branching and convert in lite mode", () => {
     { name: "a.mp4" },
     { isLite: true }
   );
-  assert.match(liteConvert.error, /NanoPi M6/);
+  assert.match(liteConvert.error, /精简版/);
 });
 
 test("DAG connections accept fan-out and display aggregation, while rejecting merge and cycles", () => {
@@ -182,7 +182,7 @@ test("compileGraphToDag rejects invalid imported workflows", () => {
   const convertNodes = [makeNode("in", "input"), makeNode("c", "convert"), makeNode("a", "enhance")];
   convertNodes[1].data.state.convertForm.convertMode = "export_frames";
   const convertEdges = [{ source: "in", target: "c" }, { source: "c", target: "a" }];
-  assert.match(compileGraphToDag(convertNodes, convertEdges, file, { isLite: true }).error, /NanoPi M6/);
+  assert.match(compileGraphToDag(convertNodes, convertEdges, file, { isLite: true }).error, /精简版/);
   assert.match(compileGraphToDag(convertNodes, convertEdges, file).error, /多个文件/);
 });
 
@@ -197,7 +197,7 @@ test("condition validates named ports and compiles typed thresholds into graph m
   const hit = { source: "check", target: "enh", sourceHandle: "true" };
   const miss = { source: "check", target: "tr", sourceHandle: "false" };
   const options = { allowBranching: true };
-  assert.match(validateConnection(nodes, [incoming], { source: "check", target: "enh" }, options), /True 或 False/);
+  assert.match(validateConnection(nodes, [incoming], { source: "check", target: "enh" }, options), /成立或不成立/);
   assert.match(validateConnection(nodes, [], { ...hit, source: "enh", target: "tr" }, options), /没有该输出端口/);
   assert.equal(validateConnection(nodes, [incoming, hit], miss, options), "");
   assert.match(validateConnection(nodes, [incoming, hit], { ...miss, target: "enh" }, options), /汇合/);

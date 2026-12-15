@@ -134,7 +134,11 @@ def admin_delete_batch(batch_id: str):
     if err:
         return jsonify({"error": err}), 401
     try:
-        db_admin.delete_batch(batch_id)
+        payload = request.get_json(silent=True) or {}
+        run_id = request.args.get("run_id", payload.get("run_id"))
+        db_admin.delete_batch(batch_id, run_id=run_id)
+    except db_admin.WorkflowConflict as exc:
+        return jsonify({"error": str(exc)}), 409
     except ValueError as exc:
         message = str(exc)
         status = 404 if message == "batch not found" else 400

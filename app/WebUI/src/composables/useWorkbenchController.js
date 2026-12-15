@@ -9,6 +9,7 @@ import { useWorkbenchSubmission } from "./workbench/useWorkbenchSubmission";
 import { useWorkbenchTheme } from "./workbench/useWorkbenchTheme";
 import { useTranscribeLowDataMode } from "./workbench/useTranscribeLowDataMode";
 import { useWorkbenchUploads } from "./workbench/useWorkbenchUploads";
+import { useWorkflowPersistence } from "./workbench/useWorkflowPersistence";
 import { useWorkflowGraph } from "./workbench/useWorkflowGraph";
 import { parseJsonSafe } from "./workbench/utils";
 
@@ -19,7 +20,7 @@ export const useWorkbenchController = () => {
   const transcriptionRuntimeConfig = ref(null);
 
   const { themeMode, activeTheme, onThemeModeChange, initTheme, disposeTheme } = useWorkbenchTheme();
-  const { activeCategory, switchCategory, initCategoryRouting, disposeCategoryRouting } = useWorkbenchCategory();
+  const { activeCategory, chainId, openChain, switchCategory, initCategoryRouting, disposeCategoryRouting } = useWorkbenchCategory();
 
   const {
     enhanceForm,
@@ -45,6 +46,7 @@ export const useWorkbenchController = () => {
   });
 
   const {
+    runtime,
     taskIds,
     statusQuery,
     status,
@@ -64,7 +66,7 @@ export const useWorkbenchController = () => {
     setStatusQuery,
     initRealtime,
     disposeRealtime,
-  } = useWorkbenchStatus({ parseJsonSafe });
+  } = useWorkbenchStatus({ parseJsonSafe, openChain });
 
   const { onEnhanceFileChange, onConvertMediaChange, onTranscribeMediaChange, onWatermarkImagesChange } = useWorkbenchUploads({
     enhanceForm,
@@ -78,7 +80,17 @@ export const useWorkbenchController = () => {
     enforceCategory,
   });
 
-  const chain = useWorkflowGraph({ transcriptionRuntimeConfig, enhanceForm });
+  const graph = useWorkflowGraph({ transcriptionRuntimeConfig, enhanceForm });
+  const persistence = useWorkflowPersistence({ graph, runtime, openChain });
+  const chain = {
+    ...graph, ...persistence, runtime, openChain, resumeTask, resumePending, statusError,
+    retryLoad: () => persistence.load(chainId.value),
+  };
+  watch(() => activeCategory.value === "chain" ? chainId.value : null, (id) => {
+    submitError.value = "";
+    submitWarnings.value = "";
+    persistence.load(id);
+  });
 
   const { enableLowData, prepareUploadFiles } = useTranscribeLowDataMode({
     transcribeForm,
@@ -146,6 +158,7 @@ export const useWorkbenchController = () => {
   onMounted(() => {
     initTheme();
     initCategoryRouting();
+    persistence.start();
     fetchTranscriptionRuntimeConfig();
     fetchRecommendations();
     if (!TRANSCRIPTION_LITE && !convertForm.watermarkTimeline.length) {
@@ -171,7 +184,9 @@ export const useWorkbenchController = () => {
   onUnmounted(() => {
     disposeTheme();
     disposeCategoryRouting();
+    persistence.stop();
     disposeRealtime();
+    graph.setInputFile(null);
   });
 
   return {

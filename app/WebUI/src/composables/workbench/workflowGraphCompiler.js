@@ -21,7 +21,7 @@ export const CONDITION_FIELDS = Object.freeze({
   duration: "时长（秒）",
   has_audio: "含音轨",
   video_codec: "编码",
-  file_size_mb: "大小 MB",
+  file_size_mb: "大小（兆字节）",
   detected_language: "识别语言",
 });
 export const CONDITION_OPERATORS = Object.freeze({ lt: "<", lte: "<=", eq: "==", ne: "!=", gt: ">", gte: ">=" });
@@ -107,7 +107,7 @@ export const validateConnection = (nodes, edges, connection, { allowBranching = 
 
   const sourceHandle = edgeSourceHandle(connection);
   if (sourceNode.data.kind === "condition" && !sourceMeta.sourceHandles.includes(sourceHandle)) {
-    return "条件节点必须从 True 或 False 端口连出。";
+    return "条件节点必须从 成立或不成立 端口连出。";
   }
   if (sourceHandle && !sourceMeta.sourceHandles?.includes(sourceHandle)) {
     return "起点没有该输出端口。";
@@ -151,7 +151,7 @@ export const compileGraphToDag = (nodes, edges, file, { isLite = false } = {}) =
   const inputId = inputNodes[0].id;
   const nodeMap = new Map(nodes.map((node) => [node.id, node]));
   if (nodes.some((node) => typeof node.id !== "string" || !node.id.trim()) || nodeMap.size !== nodes.length) {
-    return invalidGraph("工作流节点必须有非空且唯一的 ID。");
+    return invalidGraph("工作流节点必须有非空且唯一的编号。");
   }
 
   const processing = nodes.filter(isWorkflowStep);
@@ -160,10 +160,10 @@ export const compileGraphToDag = (nodes, edges, file, { isLite = false } = {}) =
     return invalidGraph(`一条工作流最多包含 ${WORKFLOW_MAX_DAG_NODES} 个处理节点。`);
   }
   if (processing.some((node) => node.id === "input")) {
-    return invalidGraph("处理节点不能使用保留 ID input。");
+    return invalidGraph("处理节点不能使用输入节点的保留编号。");
   }
   if (isLite && processing.some((node) => node.data.kind === "convert")) {
-    return invalidGraph("NanoPi M6 版仅支持超分增强与转录翻译节点。");
+    return invalidGraph("精简版仅支持超分增强与转录翻译节点。");
   }
 
   const accepted = [];
@@ -192,7 +192,7 @@ export const compileGraphToDag = (nodes, edges, file, { isLite = false } = {}) =
       return invalidGraph("请输入有效的条件阈值。");
     }
     if (!children.get(node.id).length) {
-      return invalidGraph("条件节点至少需要一条通往下游步骤的 True 或 False 连线。");
+      return invalidGraph("条件节点至少需要一条通往下游步骤的 成立或不成立 连线。");
     }
   }
 
@@ -243,12 +243,26 @@ export const compileGraphToChain = (nodes, edges, file, options) => {
   return { ...compiled, payload: { file, steps } };
 };
 
-export const serializeWorkflowGraph = (nodes, edges) => ({
+const coordinate = (value) => Number.isFinite(value) && value !== 0 ? value : 0;
+export const positionOf = (point) => ({ x: coordinate(point?.x), y: coordinate(point?.y) });
+
+export const validViewport = (view) =>
+  Number.isFinite(view?.x) && Number.isFinite(view?.y) && Number.isFinite(view?.zoom) && view.zoom > 0;
+
+export const fileMeta = (file) => file ? {
+  name: String(file.name ?? ""),
+  type: String(file.type ?? ""),
+  size: Number.isFinite(file.size) ? file.size : 0,
+} : null;
+
+export const serializeWorkflowGraph = (nodes, edges, viewport, inputMeta) => ({
   version: 1,
+  viewport: validViewport(viewport) ? { ...positionOf(viewport), zoom: viewport.zoom } : {},
+  inputMeta: fileMeta(inputMeta),
   nodes: (nodes || []).map((n) => ({
     id: n.id,
     kind: n.data?.kind,
-    position: { x: Math.round(n.position?.x || 0), y: Math.round(n.position?.y || 0) },
+    position: positionOf(n.position),
     params: n.data?.kind === "condition"
       ? { ...n.data.state }
       : isWorkflowStep(n) ? buildNodeStepParams(n) : undefined,
@@ -257,6 +271,7 @@ export const serializeWorkflowGraph = (nodes, edges) => ({
     id: e.id,
     source: e.source,
     target: e.target,
-    ...(edgeSourceHandle(e) && { sourceHandle: edgeSourceHandle(e), branch: edgeSourceHandle(e) }),
+    sourceHandle: edgeSourceHandle(e),
+    ...(edgeSourceHandle(e) && { branch: edgeSourceHandle(e) }),
   })),
 });

@@ -95,7 +95,7 @@ const unitText = computed(() => {
   return `${label || "进度"} ${done}/${total}`;
 });
 
-const acceleratorLabel = computed(() => (TRANSCRIPTION_LITE ? "NPU" : "GPU"));
+const acceleratorLabel = computed(() => (TRANSCRIPTION_LITE ? "神经处理器" : "图形处理器"));
 
 const gpuText = computed(() => {
   if (props.live.gpu === null || props.live.gpu === undefined || props.live.gpu === "") {
@@ -114,6 +114,6 @@ const subProgressPercent = computed(() => {
 
 const sizeText = computed(() => {
   const value = Number(props.status?.video_info?.size_mb || 0);
-  return value > 0 ? `${value} MB` : "-";
+  return value > 0 ? `${value} 兆字节` : "-";
 });
 </script>

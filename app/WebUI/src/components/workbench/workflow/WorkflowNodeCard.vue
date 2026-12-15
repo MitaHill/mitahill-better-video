@@ -1,10 +1,11 @@
 <template>
   <div
     class="wf-node"
-    :class="[`wf-node--${kind}`, { 'is-selected': selected }]"
+    :style="{ '--wf-handle-hit': `clamp(24px, ${28 / zoom}px, 36px)` }"
+    :class="[`wf-node--${kind}`, { 'is-selected': selected, 'is-skipped': runtime?.status === 'SKIPPED' }]"
   >
     <Handle
-      v-if="hasInput"
+      v-if="!legacy && hasInput"
       type="target"
       :position="Position.Left"
       class="wf-handle wf-handle--in nodrag nopan nowheel"
@@ -12,11 +13,11 @@
 
     <div class="wf-node-header">
       <div class="wf-node-title-group">
-        <span class="wf-node-badge">{{ badgeText }}</span>
+        <span v-if="runtime" class="wf-node-badge">{{ statusText(runtime.status) }}</span>
         <strong class="wf-node-title">{{ titleText }}</strong>
       </div>
       <button
-        v-if="removable"
+        v-if="!legacy && removable"
         type="button"
         class="wf-node-remove nodrag nopan nowheel"
         title="删除节点"
@@ -26,7 +27,7 @@
       </button>
     </div>
 
-    <div class="wf-node-body">
+    <div v-if="!legacy" class="wf-node-body">
       <template v-if="kind === 'input'">
         <div class="wf-media-box nodrag nopan nowheel" @click.stop="openPicker">
           <img
@@ -47,12 +48,12 @@
             <span>音频文件</span>
           </div>
           <div v-else class="wf-media-placeholder">
-            <span>点击选择视频 / 图片 / 音频</span>
+            <span>{{ inputMeta ? "再次运行前请重新选择文件" : "点击选择视频 / 图片 / 音频" }}</span>
           </div>
         </div>
         <div class="wf-node-meta">
-          <span class="wf-filename" :title="inputFile?.name || ''">
-            {{ inputFile ? inputFile.name : "未选择输入文件" }}
+          <span class="wf-filename" :title="inputMeta?.name || ''">
+            {{ inputMeta?.name || "未选择输入文件" }}
           </span>
           <button type="button" class="secondary wf-mini-btn nodrag nopan nowheel" @click.stop="openPicker">
             {{ inputFile ? "更换" : "选择" }}
@@ -66,6 +67,8 @@
           <label class="wf-field">
             <span>模型</span>
             <select v-model="enhanceForm.modelName" :disabled="enhancePolicy.isDisabled('modelName')">
+              <option v-if="!enhanceModelOptions.some(item => item.value === enhanceForm.modelName)"
+                :value="enhanceForm.modelName" disabled>{{ enhanceModelLabel(enhanceForm.modelName) }}（不可用）</option>
               <option v-for="item in enhanceModelOptions" :key="item.value" :value="item.value">
                 {{ item.label }}
               </option>
@@ -75,7 +78,7 @@
           <label class="wf-field">
             <span class="wf-field-row">
               <span>放大倍率</span>
-              <strong>{{ enhanceForm.upscale }}x</strong>
+              <strong>{{ enhanceForm.upscale }} 倍</strong>
             </span>
             <input
               v-model.number="enhanceForm.upscale"
@@ -94,6 +97,8 @@
               :disabled="enhancePolicy.isDisabled('outputCodec') || enhanceCodecOptions.length === 0"
             >
               <option v-if="enhanceCodecOptions.length === 0" value="">无可用硬件编码器</option>
+              <option v-if="enhanceForm.outputCodec && !enhanceCodecOptions.some(item => item.value === enhanceForm.outputCodec)"
+                :value="enhanceForm.outputCodec" disabled>{{ codecLabel(enhanceForm.outputCodec) }}（不可用）</option>
               <option v-for="item in enhanceCodecOptions" :key="item.value" :value="item.value">
                 {{ item.label }}
               </option>
@@ -102,7 +107,7 @@
 
           <label class="wf-field">
             <span class="wf-field-row">
-              <span>CRF 质量</span>
+              <span>编码质量</span>
               <strong>{{ enhanceForm.crf }}</strong>
             </span>
             <input
@@ -160,8 +165,8 @@
           <label class="wf-field">
             <span>转录引擎</span>
             <select v-model="transcribeForm.transcriptionBackend" :disabled="transcribePolicy.isDisabled('transcriptionBackend')">
-              <option value="whisper">{{ TRANSCRIPTION_LITE ? "Whisper（NPU）" : "Faster-Whisper" }}</option>
-              <option value="elevenlabs">ElevenLabs Scribe v2</option>
+              <option value="whisper">Whisper</option>
+              <option value="elevenlabs">ElevenLabs</option>
             </select>
           </label>
 
@@ -172,8 +177,12 @@
               :disabled="transcribePolicy.isDisabled('whisperModel') || installedWhisperModels.length === 0"
             >
               <option v-if="installedWhisperModels.length === 0" value="">请先在管理中心下载模型</option>
+              <option v-if="transcribeForm.whisperModel && !installedWhisperModels.includes(transcribeForm.whisperModel)"
+                :value="transcribeForm.whisperModel" disabled>
+                {{ whisperModelLabel(transcribeForm.whisperModel) }}（未安装）
+              </option>
               <option v-for="modelId in installedWhisperModels" :key="modelId" :value="modelId">
-                {{ modelId }}
+                {{ whisperModelLabel(modelId) }}
               </option>
             </select>
           </label>
@@ -181,9 +190,9 @@
           <label class="wf-field">
             <span>输出类型</span>
             <select v-model="transcribeForm.transcribeMode" :disabled="transcribePolicy.isDisabled('transcribeMode')">
-              <option value="subtitle_zip">字幕与文本 ZIP</option>
+              <option value="subtitle_zip">字幕与文本压缩包</option>
               <option value="subtitled_video">带软字幕视频</option>
-              <option value="subtitle_and_video_zip">字幕 + 视频 ZIP</option>
+              <option value="subtitle_and_video_zip">字幕 + 视频压缩包</option>
             </select>
           </label>
 
@@ -207,8 +216,8 @@
                 <label class="wf-field">
                   <span>字幕格式</span>
                   <select v-model="transcribeForm.subtitleFormat">
-                    <option value="srt">SRT</option>
-                    <option value="vtt">WebVTT</option>
+                    <option value="srt">通用字幕</option>
+                    <option value="vtt">网页字幕</option>
                   </select>
                 </label>
                 <label class="wf-field">
@@ -245,9 +254,9 @@
           <label class="wf-field">
             <span>目标容器</span>
             <select v-model="convertForm.outputFormat">
-              <option value="mp4">MP4</option>
-              <option value="mkv">MKV</option>
-              <option value="mov">MOV</option>
+              <option v-for="format in ['preserve', 'mp4', 'mkv', 'mov']" :key="format" :value="format">
+                {{ containerLabel(format) }}
+              </option>
             </select>
           </label>
           <details class="wf-advanced">
@@ -310,14 +319,50 @@
       </template>
     </div>
 
+    <div v-if="runtime" class="wf-runtime nodrag nopan nowheel">
+      <template v-if="runtime.status === 'PROCESSING'">
+        <div class="wf-kv">
+          <span>{{ resolveStageLabel(runtime.stage, kind) || "处理中" }}</span>
+          <strong>{{ runtime.progress }}%</strong>
+        </div>
+        <progress aria-label="节点进度" max="100" :value="runtime.progress" />
+        <span v-if="runtime.unitTotal">{{ runtime.unitDone }} / {{ runtime.unitTotal }} {{ runtime.unitLabel }}</span>
+      </template>
+      <span v-if="runtime.retryCount">已重试 {{ runtime.retryCount }} / {{ runtime.maxRetries }} 次</span>
+      <span v-if="runtime.status === 'FAILED'">{{ runtime.message || "处理失败" }}</span>
+      <button
+        v-if="kind === 'gate' && runtime.status === 'PAUSED'"
+        class="wf-mini-btn nodrag nopan nowheel"
+        type="button"
+        :disabled="resumePending.has(runtime.taskId)"
+        @click.stop="resumeTask(runtime.taskId)"
+      >
+        {{ resumePending.has(runtime.taskId) ? "放行中…" : "确认放行" }}
+      </button>
+      <template v-if="runtime.status === 'COMPLETED'">
+        <strong v-if="kind === 'condition' && runtime.conditionResult != null">
+          {{ runtime.conditionResult ? "条件成立" : "条件不成立" }}
+        </strong>
+        <a v-if="!['condition', 'gate'].includes(kind) && runtime.resultAvailable"
+          class="nodrag nopan nowheel" :href="`/api/tasks/${encodeURIComponent(runtime.taskId)}/result`" @click.stop>
+          下载结果
+        </a>
+      </template>
+    </div>
+    <div v-if="kind === 'output' && output?.result_available" class="wf-runtime nodrag nopan nowheel">
+      <a class="nodrag nopan nowheel" :href="`/api/chains/${chainId}/outputs/${encodeURIComponent(id)}/result`" @click.stop>
+        下载产物
+      </a>
+    </div>
+
     <Handle
-      v-if="hasOutput"
+      v-if="!legacy && hasOutput"
       type="source"
       :position="Position.Right"
       class="wf-handle wf-handle--out nodrag nopan nowheel"
     />
     <Handle
-      v-for="port in branchPorts"
+      v-for="port in legacy ? [] : branchPorts"
       :id="port"
       :key="port"
       type="source"
@@ -345,6 +390,9 @@ import {
   NUMERIC_CONDITION_FIELDS,
   normalizeMaxRetries,
 } from "../../../composables/workbench/workflowGraphCompiler";
+import {
+  statusText, resolveStageLabel, whisperModelLabel, enhanceModelLabel, codecLabel, containerLabel,
+} from "../../../composables/workbench/statusViewBuilders";
 import { useFieldPolicy } from "../../../composables/workbench/useFieldPolicy";
 
 const props = defineProps({
@@ -353,6 +401,14 @@ const props = defineProps({
   selected: { type: Boolean, default: false },
   getFieldPolicy: { type: Function, required: true },
   transcriptionRuntimeConfig: { type: Object, default: null },
+  inputMeta: { type: Object, default: null },
+  zoom: { type: Number, default: 1 },
+  legacy: Boolean,
+  runtime: { type: Object, default: null },
+  chainId: { type: String, default: "" },
+  output: { type: Object, default: null },
+  resumePending: { type: Set, required: true },
+  resumeTask: { type: Function, required: true },
   inputFile: { type: Object, default: null },
   inputPreviewUrl: { type: String, default: "" },
   inputPreviewKind: { type: String, default: "video" },
@@ -367,7 +423,7 @@ const kind = computed(() => props.data?.kind || "enhance");
 const hasInput = computed(() => kind.value !== "input");
 const hasOutput = computed(() => kind.value !== "output" && kind.value !== "condition");
 const branchPorts = computed(() => NODE_KIND_META[kind.value]?.sourceHandles || []);
-const PORT_LABELS = { true: "True", false: "False", error: "失败兜底" };
+const PORT_LABELS = { true: "成立", false: "不成立", error: "失败兜底" };
 const numericCondition = computed(() => NUMERIC_CONDITION_FIELDS.has(props.data.state?.field));
 
 const normalizeRetries = () => {
@@ -388,32 +444,21 @@ const convertForm = computed(() => props.data?.state?.convertForm || null);
 const enhancePolicy = useFieldPolicy(props.getFieldPolicy, "enhance");
 const transcribePolicy = useFieldPolicy(props.getFieldPolicy, "transcribe");
 
-const ENHANCE_MODELS = Object.freeze(
-  TRANSCRIPTION_LITE
-    ? {
-        "realesr-general-x4v3": "通用高清 FP16（推荐）",
-        "realesr-general-x4v3-int8": "通用快速 INT8",
-      }
-    : {
-        "realesrgan-x4plus": "通用高清 / realesrgan-x4plus",
-        "realesrgan-x4plus-anime": "二次元 / realesrgan-x4plus-anime",
-        "realesr-animevideov3": "二次元视频快速 / realesr-animevideov3",
-        "realesr-general-x4v3": "通用快速 / realesr-general-x4v3",
-        "real-hat-gan-x4": "高质量真实图像 / real-hat-gan-x4",
-      }
-);
+const ENHANCE_MODELS = TRANSCRIPTION_LITE
+  ? ["realesr-general-x4v3", "realesr-general-x4v3-int8"]
+  : ["realesrgan-x4plus", "realesrgan-x4plus-anime", "realesr-animevideov3", "realesr-general-x4v3", "real-hat-gan-x4"];
 
 const enhanceModelOptions = computed(() =>
-  enhancePolicy.allowed("modelName", Object.keys(ENHANCE_MODELS)).map((value) => ({
+  enhancePolicy.allowed("modelName", ENHANCE_MODELS).map((value) => ({
     value,
-    label: ENHANCE_MODELS[value] || value,
+    label: enhanceModelLabel(value),
   }))
 );
 
 const enhanceCodecOptions = computed(() =>
   enhancePolicy.allowed("outputCodec", enhanceForm.value?.outputCodecOptions || []).map((value) => ({
     value,
-    label: value === "h265" ? "H.265 / HEVC" : value === "av1" ? "AV1" : String(value || "").toUpperCase(),
+    label: codecLabel(value),
   }))
 );
 
@@ -425,16 +470,6 @@ const installedWhisperModels = computed(() => {
 const translationEnabled = computed(() => Boolean(props.transcriptionRuntimeConfig?.translation?.enabled));
 const sourceLanguageOptions = TRANSCRIPTION_LANGUAGE_OPTIONS;
 const targetLanguageOptions = TRANSCRIPTION_TARGET_LANGUAGE_OPTIONS;
-
-const badgeText = computed(() => {
-  if (kind.value === "input") return "SOURCE";
-  if (kind.value === "enhance") return TRANSCRIPTION_LITE ? "SUPER-RES · NPU" : "SUPER-RES · GPU";
-  if (kind.value === "transcribe") return "ASR / LLM";
-  if (kind.value === "convert") return "CONVERT";
-  if (kind.value === "condition") return "CONDITION";
-  if (kind.value === "gate") return "GATE";
-  return "OUTPUT";
-});
 
 const titleText = computed(() => {
   if (kind.value === "input") return "输入媒体";
@@ -535,7 +570,7 @@ const openPicker = () => {
 }
 
 .wf-node-body {
-  padding: 10px 12px 12px;
+  padding: 10px 14px 12px;
 }
 
 .wf-form {
@@ -682,12 +717,63 @@ const openPicker = () => {
   white-space: nowrap;
 }
 
+.wf-node.is-skipped {
+  opacity: 0.62;
+  filter: grayscale(1);
+}
+
+.wf-runtime {
+  display: grid;
+  gap: 5px;
+  padding: 9px 15px;
+  border-top: 1px solid var(--border);
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+
+.wf-runtime:empty {
+  display: none;
+}
+
+.wf-runtime progress {
+  width: 100%;
+  height: 8px;
+  accent-color: var(--accent);
+}
+
+.wf-runtime a {
+  padding: 6px;
+  border-radius: 6px;
+  text-align: center;
+  background: var(--surface-strong);
+  color: var(--text-strong);
+}
+
 :deep(.wf-handle) {
+  box-sizing: border-box;
+  z-index: 1;
   width: 12px;
   height: 12px;
   border-radius: 50%;
   background: var(--accent);
   border: 2px solid var(--bg);
+}
+
+/* 伪元素从内边缘计算，补上两侧边框。向卡片内最多延伸 14 像素。 */
+:deep(.wf-handle)::before {
+  content: "";
+  position: absolute;
+  inset: calc(4px - var(--wf-handle-hit) / 2);
+  background: transparent;
+  border-radius: 50%;
+}
+
+:deep(.wf-handle.vue-flow__handle-right)::before {
+  left: max(-10px, calc(4px - var(--wf-handle-hit) / 2));
+}
+
+:deep(.wf-handle.vue-flow__handle-left)::before {
+  right: max(-10px, calc(4px - var(--wf-handle-hit) / 2));
 }
 
 :deep(.wf-handle--in) {

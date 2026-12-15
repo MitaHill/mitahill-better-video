@@ -13,6 +13,7 @@ from .frontend import bp as frontend_bp
 from .health import bp as health_bp
 from .tasks import bp as tasks_bp
 from .transcriptions import bp as transcriptions_bp
+from .workflow_drafts import bp as workflow_drafts_bp
 
 
 def register_routes(app):
@@ -29,3 +30,4 @@ def register_routes(app):
     app.register_blueprint(frontend_bp)
     app.register_blueprint(admin_transcription_models_bp)
     app.register_blueprint(chains_bp)
+    app.register_blueprint(workflow_drafts_bp)

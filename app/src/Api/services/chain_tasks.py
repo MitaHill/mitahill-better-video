@@ -6,7 +6,7 @@ from collections import deque
 from pathlib import Path
 
 from app.src.Config import settings as config
-from app.src.Database import core as db
+from app.src.Database import core as db, workflows
 from app.src.Utils.chain_conditions import CONDITION_FIELDS, CONDITION_OPERATORS
 from app.src.Utils.media_items import CONTROL_CATEGORIES, apply_media_input
 
@@ -219,31 +219,80 @@ def _parse_steps(ordered, *, is_dag):
 
 
 def create_chain(upload, steps, client_ip, output_root, upload_root, logger):
-    err = _validate_steps(steps)
-    if err:
-        return None, None, err
-    ordered = list(enumerate(steps))
-    parsed, err = _parse_steps(ordered, is_dag=False)
-    if err:
-        return None, None, err
-    parents = {index: (index - 1 if index else "input", None) for index, _ in ordered}
-    result, err = _store_chain(upload, parsed, parents, client_ip, output_root, upload_root, logger, is_dag=False)
+    """保留原有 Python 调用方的三元组。"""
+    result, err = create_linear_chain(upload, steps, client_ip, output_root, upload_root, logger)
     if err:
         return None, None, err
     return result["chain_id"], result["task_ids"], None
 
 
-def create_dag_chain(upload, graph, client_ip, output_root, upload_root, logger):
+def _canvas_nodes(canvas):
+    if not isinstance(canvas, dict) or not isinstance(canvas.get("nodes"), list):
+        raise ValueError("canvas_snapshot.nodes 必须是数组")
+    nodes = {}
+    for node in canvas["nodes"]:
+        key = node.get("id") if isinstance(node, dict) else None
+        if not isinstance(key, str) or not key.strip() or key in nodes:
+            raise ValueError("画布节点 ID 必须是非空且唯一的字符串")
+        nodes[key] = node
+    if not isinstance(canvas.get("edges"), list):
+        raise ValueError("canvas_snapshot.edges 必须是数组")
+    for edge in canvas["edges"]:
+        if not isinstance(edge, dict) or any(not isinstance(edge.get(k), str) for k in ("source", "target")):
+            raise ValueError("画布连线缺少起点或终点")
+    return [key for key, node in nodes.items() if workflows.node_kind(node) not in ("input", "output")]
+
+
+def _default_canvas(graph):
+    # 旧客户端只传执行图，为分支末端补一个公共输出节点。
+    nodes = [{"id": "input", "kind": "input"}]
+    nodes.extend({**node, "kind": node["category"]} for node in graph["nodes"])
+    ids = {node["id"] for node in nodes}
+    output = "output"
+    while output in ids:
+        output += "_"
+    edges = list(graph["edges"])
+    parents = {edge["source"] for edge in edges if edge.get("branch") != "error"}
+    edges.extend({"source": node["id"], "target": output} for node in graph["nodes"]
+                 if node["id"] not in parents)
+    return {**graph, "nodes": [*nodes, {"id": output, "kind": "output"}], "edges": edges}
+
+
+def create_linear_chain(upload, steps, client_ip, output_root, upload_root, logger, canvas_snapshot=None):
+    err = _validate_steps(steps)
+    if err:
+        return None, err
+    ids = [f"step_{i+1}" for i in range(len(steps))]
+    if canvas_snapshot is not None:
+        ids = _canvas_nodes(canvas_snapshot)
+        if len(ids) != len(steps):
+            return None, "画布处理节点与步骤数量不一致"
+    ordered = list(zip(ids, steps))
+    parents = {key: (ids[i-1] if i else "input", None) for i, key in enumerate(ids)}
+    graph = {"nodes": [{**step, "id": key} for key, step in ordered],
+             "edges": [{"source": parent, "target": key} for key, (parent, _) in parents.items()]}
+    parsed, err = _parse_steps(ordered, is_dag=False)
+    if err:
+        return None, err
+    return _store_chain(upload, parsed, parents, client_ip, output_root, upload_root, logger,
+                        is_dag=False, canvas=canvas_snapshot or _default_canvas(graph))
+
+
+def create_dag_chain(upload, graph, client_ip, output_root, upload_root, logger, canvas_snapshot=None):
     ordered, parents, err = _order_dag(graph)
     if err:
         return None, err
+    if canvas_snapshot is not None and set(_canvas_nodes(canvas_snapshot)) != set(parents):
+        return None, "画布处理节点 ID 与执行图不一致"
     parsed, err = _parse_steps(ordered, is_dag=True)
     if err:
         return None, err
-    return _store_chain(upload, parsed, parents, client_ip, output_root, upload_root, logger, is_dag=True)
+    return _store_chain(upload, parsed, parents, client_ip, output_root, upload_root, logger,
+                        is_dag=True, canvas=canvas_snapshot or _default_canvas(graph))
 
 
-def _store_chain(upload, parsed, parents, client_ip, output_root, upload_root, logger, *, is_dag):
+def _store_chain(upload, parsed, parents, client_ip, output_root, upload_root, logger, *, is_dag, canvas):
+    snapshot = workflows.prepare_snapshot(canvas)
     allocated = []
     committed = False
     try:
@@ -289,6 +338,7 @@ def _store_chain(upload, parsed, parents, client_ip, output_root, upload_root, l
             with conn:
                 conn.execute("BEGIN IMMEDIATE")
                 chain_id = db.create_batch("chain", connection=conn)
+                run_id = workflows.insert_snapshot(conn, chain_id, snapshot)
                 for index, (task_id, category, params, video_info, status, max_retries) in enumerate(tasks):
                     next_task_id = task_ids[index + 1] if not is_dag and index + 1 < len(task_ids) else None
                     db.create_task(
@@ -297,13 +347,13 @@ def _store_chain(upload, parsed, parents, client_ip, output_root, upload_root, l
                         chain_next_task_id=next_task_id, connection=conn, max_retries=max_retries,
                     )
                     db.add_batch_item(
-                        chain_id, task_id, category, item_label=f"{index + 1}.{category}", connection=conn
+                        chain_id, task_id, category, item_label=f"{index + 1}.{category}",
+                        connection=conn, node_id=parsed[index][0],
                     )
-                if is_dag:
-                    for node_id, (parent, branch) in parents.items():
-                        if parent != "input":
-                            db.add_chain_edge(node_task_map[parent], node_task_map[node_id],
-                                              branch=branch, connection=conn)
+                for node_id, (parent, branch) in parents.items():
+                    if parent != "input":
+                        db.add_chain_edge(node_task_map[parent], node_task_map[node_id],
+                                          branch=branch, connection=conn)
             committed = True
         finally:
             conn.close()
@@ -313,4 +363,4 @@ def _store_chain(upload, parsed, parents, client_ip, output_root, upload_root, l
                 cleanup_task_dirs(run_dir, upload_dir)
 
     logger.info("Chain %s created with tasks %s", chain_id, task_ids)
-    return {"chain_id": chain_id, "task_ids": task_ids, "node_task_map": node_task_map}, None
+    return {"chain_id": chain_id, "run_id": run_id, "task_ids": task_ids, "node_task_map": node_task_map}, None

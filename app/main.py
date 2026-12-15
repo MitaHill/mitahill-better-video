@@ -89,6 +89,12 @@ def main():
     def on_leave_admin_metrics():
         leave_room("admin_metrics")
 
+    @socketio.on("leave")
+    def on_leave(data):
+        task_id = (data or {}).get("task_id")
+        if task_id:
+            leave_room(task_id)
+
     @socketio.on("join")
     def on_join(data):
         task_id = (data or {}).get("task_id")

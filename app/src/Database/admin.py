@@ -3,6 +3,7 @@ import hashlib
 import secrets
 import sqlite3
 from collections import deque
+from contextlib import closing
 from typing import Dict, List, Optional
 
 from werkzeug.security import check_password_hash, generate_password_hash
@@ -11,6 +12,7 @@ from app.src.Utils.client_ip import describe_ip
 
 from .core import get_connection
 from . import core as db_core
+from .workflows import WorkflowConflict
 
 
 _SETTINGS_ADMIN_PASSWORD_HASH = "admin_password_hash"
@@ -225,9 +227,10 @@ def list_batches(limit: int = 200, status: str = "") -> List[Dict]:
     conn.row_factory = sqlite3.Row
     cur = conn.cursor()
     cur.execute(
-        """SELECT b.batch_id, b.batch_category, b.created_at, b.updated_at,
+        """SELECT b.batch_id, b.batch_category, b.created_at, b.updated_at, s.run_id,
                   bi.task_id, bi.item_label, tq.status, tq.progress, tq.message
            FROM task_batches b
+           LEFT JOIN workflow_snapshots s ON s.batch_id=b.batch_id
            LEFT JOIN task_batch_items bi ON bi.batch_id = b.batch_id
            LEFT JOIN task_queue tq ON tq.task_id = bi.task_id
            ORDER BY b.created_at DESC, bi.created_at ASC
@@ -244,6 +247,7 @@ def list_batches(limit: int = 200, status: str = "") -> List[Dict]:
             batch_id,
             {
                 "row_type": "batch",
+                "run_id": row["run_id"],
                 "batch_id": batch_id,
                 "task_id": batch_id,
                 "task_category": row.get("batch_category") or "batch",
@@ -365,34 +369,29 @@ def delete_task(task_id: str) -> None:
     if not safe_task_id:
         raise ValueError("task_id is required")
 
-    task = db_core.get_task(safe_task_id)
-    if not task:
-        raise ValueError("task not found")
-
-    status = str(task.get("status") or "").upper()
-    if status not in {"COMPLETED", "FAILED", "SKIPPED"}:
-        raise ValueError("only completed, failed or skipped tasks can be deleted")
-
-    db_core.delete_task(safe_task_id)
+    db_core.delete_task(safe_task_id, require_finished=True)
 
 
-def delete_batch(batch_id: str) -> None:
-    safe_batch_id = str(batch_id or "").strip()
-    if not safe_batch_id:
-        raise ValueError("batch_id is required")
-
-    batch = db_core.get_batch(safe_batch_id)
-    if not batch:
-        raise ValueError("batch not found")
-
-    items = db_core.list_batch_items(safe_batch_id)
-    active = [
-        item.get("task_id")
-        for item in items
-        if str(item.get("status") or "").upper() in {"PENDING", "PROCESSING", "WAITING", "PAUSED"}
-    ]
-    if active:
-        raise ValueError("批次中存在排队中或处理中的任务")
-
-    db_core.delete_tasks([item.get("task_id") for item in items])
-    db_core.delete_batch(safe_batch_id)
+def delete_batch(batch_id: str, run_id: Optional[str] = None) -> None:
+    batch_id = str(batch_id or "").strip()
+    with closing(get_connection()) as conn, conn:
+        conn.row_factory = sqlite3.Row
+        conn.execute("BEGIN IMMEDIATE")
+        batch = conn.execute("""SELECT s.run_id FROM task_batches b
+                                LEFT JOIN workflow_snapshots s USING(batch_id)
+                                WHERE b.batch_id=?""", (batch_id,)).fetchone()
+        if not batch:
+            raise ValueError("batch not found")
+        if run_id is not None and batch["run_id"] != run_id:
+            raise WorkflowConflict("工作流编号已复用，请重新加载")
+        items = conn.execute(
+            """SELECT i.task_id, tq.status, tq.result_path, tq.task_category
+               FROM task_batch_items i LEFT JOIN task_queue tq USING(task_id) WHERE i.batch_id=?""",
+            (batch_id,),
+        ).fetchall()
+        if any(item["status"] in {"PENDING", "PROCESSING", "WAITING", "PAUSED"} for item in items):
+            raise ValueError("批次中存在排队中或处理中的任务")
+        db_core.delete_task_rows(conn, [item["task_id"] for item in items])
+        conn.execute("DELETE FROM workflow_snapshots WHERE batch_id=?", (batch_id,))
+        conn.execute("DELETE FROM task_batches WHERE batch_id=?", (batch_id,))
+    db_core.cleanup_task_files(items)

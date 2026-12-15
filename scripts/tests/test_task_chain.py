@@ -5,8 +5,10 @@ import sqlite3
 import tempfile
 import unittest
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from app.src.Api.app_factory import create_app
 from app.src.Api.routes import chains
@@ -265,7 +267,7 @@ class ChainDatabaseTests(unittest.TestCase):
                 "127.0.0.1", self.root / "output", self.root / "upload", logging.getLogger("test"),
             )
 
-    def _post_dag(self, links, categories=None, node_options=None, probe=None):
+    def _post_dag(self, links, categories=None, node_options=None, probe=None, canvas=None):
         categories = categories or {}
         node_options = node_options or {}
         probe = dict(FAKE_PROBE if probe is None else probe)
@@ -286,7 +288,282 @@ class ChainDatabaseTests(unittest.TestCase):
             return create_app().test_client().post("/api/chains", data={
                 "file": (io.BytesIO(b"source"), "source.mp4"),
                 "graph": json.dumps(graph),
+                **({"canvas_snapshot": json.dumps(canvas)} if canvas is not None else {}),
             })
+
+    def test_two_disjoint_batch_pools_and_single_occupancy_query(self):
+        self.assertEqual(db.NORMAL_BATCH_RANGE, range(9500, 9950))
+        self.assertEqual(db.WORKFLOW_BATCH_RANGE, range(9950, 9991))
+        with closing(db.get_connection()) as conn, conn:
+            self.assertEqual(db.create_batch("enhance", conn), "9500")
+            conn.executemany("INSERT INTO task_batches (batch_id) VALUES (?)",
+                             [(str(i),) for i in range(9501, 9949)])
+            self.assertEqual(db.create_batch("transcribe", conn), "9949")
+            with self.assertRaises(db.BatchIdPoolExhausted) as exhausted:
+                db.create_batch("enhance", conn)
+            self.assertEqual(exhausted.exception.capacity, 450)
+            db.create_task("9950", "127.0.0.1", {}, {}, connection=conn)
+            conn.execute("INSERT INTO task_batches (batch_id) VALUES ('9951')")
+            queries = []
+            conn.set_trace_callback(queries.append)
+            self.assertEqual(db.new_batch_id("chain", conn), "9952")
+            self.assertEqual(len(queries), 1)
+            self.assertIn("UNION", queries[0])
+            self.assertEqual(queries[0].count("BETWEEN"), 2)
+        self.assertEqual(db.get_workflow_pool_status(), {
+            "capacity": 41, "used": 2, "available": 39, "range_start": 9950, "range_end": 9990,
+        })
+
+    def test_concurrent_batch_allocations_cannot_collide(self):
+        with ThreadPoolExecutor(max_workers=6) as workers:
+            ids = list(workers.map(db.create_batch, ["chain"] * 12))
+        self.assertEqual(sorted(ids), [str(i) for i in range(9950, 9962)])
+
+    def test_full_workflow_pool_cleanup_and_reused_id_rejects_stale_writes(self):
+        client = create_app().test_client()
+        self.assertEqual(client.get("/api/chains/pool-status").json["available"], 41)
+        for index in range(41):
+            response = self._post_dag([("input", "a")])
+            self.assertEqual(response.status_code, 201, response.json)
+            self.assertEqual(response.json["chain_id"], str(9950 + index))
+            if not index:
+                first = response.json
+        self.assertEqual(client.get("/api/chains/pool-status").json["available"], 0)
+        def directories():
+            return {path for root in ("output", "upload") for path in (self.root / root).iterdir()}
+        before = directories()
+        rejected = self._post_dag([("input", "a"), ("a", "b")])
+        self.assertEqual(rejected.status_code, 409)
+        self.assertEqual(rejected.json, {
+            "error_code": "workflow_id_pool_exhausted",
+            "error": "工作流编号已满（41/41），请前往管理中心删除不再需要的工作流后重试。",
+            "capacity": 41, "available": 0, "range_start": 9950, "range_end": 9990,
+        })
+        self.assertEqual(before, directories())
+        old_id = first["task_ids"][0]
+        db.update_task_status(old_id, "FAILED")
+        url = "/api/admin/batches/9950"
+        with patch.object(db, "TASK_ROOTS", (self.root / "upload", self.root / "output")):
+            deleted = client.delete(url, json={"run_id": first["run_id"]})
+        self.assertEqual(deleted.status_code, 200)
+        self.assertEqual(len(before - directories()), 2)
+        self.assertEqual(client.get("/api/chains/9950/canvas").status_code, 404)
+        second = self._post_dag([("input", "a")]).json
+        self.assertEqual(second["chain_id"], "9950")
+        self.assertNotEqual(second["run_id"], first["run_id"])
+        layout = client.get("/api/chains/9950/canvas").json["layout"]
+        stale = {"layout": layout, "run_id": first["run_id"], "revision": 1}
+        self.assertEqual(client.put("/api/chains/9950/layout", json=stale).status_code, 409)
+        db.update_task_status(second["task_ids"][0], "FAILED")
+        self.assertEqual(client.delete(url, query_string={"run_id": first["run_id"]}).status_code, 409)
+        self.assertEqual(client.get("/api/chains/9950/canvas").json["run_id"], second["run_id"])
+
+    def test_draft_owner_precision_no_update_and_conflict(self):
+        app = create_app()
+        client = app.test_client()
+        url = "/api/workflow-drafts/current"
+        initial = client.get(url)
+        self.assertEqual(initial.json, {"draft": None})
+        for flag in ("bv_draft_owner=", "HttpOnly", "SameSite=Lax"):
+            self.assertIn(flag, initial.headers["Set-Cookie"])
+        graph = {"nodes": [{"id": "a", "position": {"x": 123.45678901234567, "y": -0.0}}],
+                 "viewport": {"zoom": 0.123456789}, "edges": []}
+        body = {"graph": graph, "revision": None, "source_batch_id": "9950"}
+        created = client.put(url, json=body).json
+        self.assertTrue(created["changed"])
+        self.assertEqual(created["revision"], 1)
+        self.assertIsNone(app.test_client().get(url).json["draft"])
+        stored = client.get(url).json["draft"]
+        self.assertEqual(stored["graph"], graph)
+        self.assertEqual(stored["source_batch_id"], "9950")
+        self.assertNotIn("owner_token", stored)
+        with closing(db.get_connection()) as conn, conn:
+            conn.execute("""CREATE TRIGGER no_draft_update BEFORE UPDATE ON workflow_drafts
+                            BEGIN SELECT RAISE(ABORT, 'unexpected update'); END""")
+        graph["nodes"][0]["position"]["y"] = 0
+        body["graph"] = dict(reversed(list(graph.items())))
+        same = client.put(url, data=json.dumps(body), content_type="application/json")
+        self.assertEqual(same.json, {**created, "changed": False})
+        with closing(db.get_connection()) as conn, conn:
+            conn.execute("DROP TRIGGER no_draft_update")
+        graph["viewport"]["zoom"] += 1e-12
+        self.assertEqual(client.put(url, json=body).status_code, 409)
+        body["revision"] = 1
+        self.assertEqual(client.put(url, json=body).json, {**created, "revision": 2})
+        body["source_batch_id"] = None
+        self.assertEqual(client.put(url, json=body).status_code, 409)
+        self.assertEqual(db.get_workflow_pool_status()["used"], 0)
+
+    def test_canvas_snapshot_and_optimistic_layout_are_independent(self):
+        client = create_app().test_client()
+        position = {"x": 123.45678901234567, "y": -2.3456789123}
+        canvas = {"nodes": [{"id": "in", "kind": "input"}, {"id": "a", "kind": "convert",
+                            "params": {"quality": 1}, "position": position}, {"id": "o", "kind": "output"}],
+                  "edges": [{"source": "in", "target": "a"}, {"source": "a", "target": "o"}],
+                  "viewport": {"x": -0.0, "y": 8.123456789, "zoom": 0.8123456789},
+                  "input_meta": {"name": "样本.mp4"}}
+        result = self._post_dag([("input", "a")], canvas=canvas).json
+        url = f"/api/chains/{result['chain_id']}"
+        current = client.get(url + "/canvas").json
+        self.assertEqual(current["submitted_graph"], canvas)
+        self.assertEqual(current["node_task_map"], result["node_task_map"])
+        self.assertEqual(current["run_id"], result["run_id"])
+        self.assertEqual(current["input_meta"], canvas["input_meta"])
+        self.assertEqual(current["layout"], {"positions": {"a": position}, "viewport": canvas["viewport"]})
+        self.assertEqual(current["layout_revision"], 1)
+        body = {"layout": current["layout"], "revision": 1, "run_id": current["run_id"]}
+        with closing(db.get_connection()) as conn, conn:
+            original = conn.execute("SELECT submitted_graph_json FROM workflow_snapshots").fetchone()[0]
+            conn.execute("""CREATE TRIGGER no_layout_update BEFORE UPDATE ON workflow_snapshots
+                            BEGIN SELECT RAISE(ABORT, 'unexpected update'); END""")
+        self.assertEqual(client.put(url + "/layout", json=body).json, {"changed": False, "revision": 1})
+        with closing(db.get_connection()) as conn, conn:
+            conn.execute("DROP TRIGGER no_layout_update")
+        body["layout"]["positions"]["a"]["x"] += 1e-10
+        self.assertEqual(client.put(url + "/layout", json=body).json, {"changed": True, "revision": 2})
+        self.assertEqual(client.put(url + "/layout", json=body).status_code, 409)
+        updated = client.get(url + "/canvas").json
+        self.assertEqual(updated["layout"], body["layout"])
+        self.assertEqual(updated["submitted_graph"], canvas)
+        with closing(db.get_connection()) as conn:
+            self.assertEqual(conn.execute("SELECT submitted_graph_json FROM workflow_snapshots").fetchone()[0],
+                             original)
+
+    def test_node_progress_from_worker_and_live_event(self):
+        from app.src.Worker.pipelines.conversion import progress
+        app = create_app()
+        client = app.test_client()
+        created = self._post_dag([("input", "a"), ("a", "b")], node_options={"a": {"max_retries": 2}}).json
+        batch_id = created["chain_id"]
+        a, b = created["task_ids"]
+        self.assertEqual(db.get_task(a)["message"], "排队等待开始")
+        self.assertEqual(db.get_task(b)["message"], "等待上游节点")
+        db.update_task_status(a, "FAILED")
+        self.assertTrue(db.requeue_task_for_retry(a, "重试"))
+        with patch.object(progress, "send_event") as event, patch.object(progress, "get_gpu_utilization", return_value=0):
+            progress.emit_progress(a, 30, "编码", stage="encode", unit_done=3, unit_total=10, unit_label="秒")
+        status = client.get(f"/api/batches/{batch_id}").json
+        self.assertEqual(status["run_id"], created["run_id"])
+        first, second = status["children"]
+        for key, value in dict(node_id="a", task_id=a, stage="encode", unit_done=3, unit_total=10,
+                               unit_label="秒", retry_count=1, max_retries=2, condition_result=None,
+                               result_available=False).items():
+            self.assertEqual(first[key], value)
+        self.assertEqual(second["node_id"], "b")
+        app.extensions["socketio"] = socket = Mock()
+        with patch.object(config, "EVENTS_SHARED_TOKEN", "test"):
+            response = client.post("/api/events", headers={"X-Event-Token": "test"},
+                                   json={**event.call_args.args[0], "unit_done": 4, "progress": 40})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(socket.emit.call_args.kwargs["to"], batch_id)
+        frame = socket.emit.call_args.args[1]
+        self.assertEqual(frame["run_id"], created["run_id"])
+        self.assertEqual(frame["children"][0]["unit_done"], 4)
+        self.assertEqual(frame["children"][1], second)
+        self.assertEqual(frame["progress"], 20)
+
+    def test_outputs_only_use_connected_completed_files_even_after_failure(self):
+        canvas = {
+            "nodes": [{"id": "input", "kind": "input"}]
+                     + [{"id": key, "kind": "convert"} for key in ("a", "b", "fallback")]
+                     + [{"id": key, "kind": "output"} for key in ("one", "both", "empty")],
+            "edges": [{"source": "input", "target": "a"}, {"source": "input", "target": "b"},
+                      {"source": "a", "target": "fallback", "sourceHandle": "error"},
+                      {"source": "a", "target": "one"}, {"source": "fallback", "target": "one"},
+                      {"source": "fallback", "target": "both"}, {"source": "b", "target": "both"},
+                      {"source": "a", "target": "empty"}],
+        }
+        created = self._post_dag([("input", "a"), ("input", "b"), ("a", "fallback", "error")],
+                                 canvas=canvas).json
+        ids = created["node_task_map"]
+        db.update_task_status(ids["a"], "FAILED")
+        with patch("app.src.Utils.media_items.ffprobe_info", return_value=FAKE_PROBE):
+            chain.advance_chain(ids["a"])
+        self.assertEqual(db.get_task(ids["fallback"])["status"], "PENDING")
+        for key in ("a", "b", "fallback"):
+            path = self.root / key / "same.mp4"
+            path.parent.mkdir()
+            path.write_bytes(key.encode())
+            db.update_task_result(ids[key], path)
+            if key != "a":
+                db.update_task_status(ids[key], "COMPLETED", 100)
+        client = create_app().test_client()
+        url = f"/api/chains/{created['chain_id']}"
+        status = client.get(url + "/canvas").json
+        self.assertEqual(status["status"], "FAILED")
+        summary = {node["node_id"]: node for node in status["output_nodes"]}
+        self.assertEqual(summary["one"]["task_ids"], [ids["fallback"]])
+        self.assertEqual(summary["both"]["result_count"], 2)
+        self.assertFalse(summary["empty"]["result_available"])
+        self.assertEqual(client.get(url + "/outputs/empty/result").status_code, 400)
+        self.assertEqual(client.get(url + "/outputs/a/result").status_code, 404)
+        with client.get(url + "/outputs/one/result") as response:
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.data, b"fallback")
+        with client.get(url + "/outputs/both/result") as response:
+            self.assertEqual(response.status_code, 200)
+            with zipfile.ZipFile(io.BytesIO(response.data)) as archive:
+                self.assertEqual(len(archive.namelist()), 2)
+                self.assertEqual({archive.read(name) for name in archive.namelist()}, {b"b", b"fallback"})
+        path.unlink()
+        self.assertEqual(client.get(url + "/outputs/one/result").status_code, 400)
+
+    def test_delete_workflow_rolls_back_and_cleans_only_after_commit(self):
+        created = self._post_dag([("input", "a"), ("a", "b")]).json
+        batch_id = created["chain_id"]
+        a, b = created["task_ids"]
+        client = create_app().test_client()
+        with self.assertRaisesRegex(ValueError, "排队中"):
+            admin.delete_batch(batch_id)
+        admin.cancel_batch(batch_id)
+        response = client.delete(f"/api/admin/tasks/{a}")
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json["error"], "工作流子任务不可单独删除，请删除整个工作流")
+        db.create_task("9000", "127.0.0.1", {}, {})
+        with closing(db.get_connection()) as conn, conn:
+            conn.execute("""CREATE TRIGGER abort_delete BEFORE DELETE ON task_batches
+                            BEGIN SELECT RAISE(ABORT, 'rollback'); END""")
+        with patch.object(db, "cleanup_task_files") as cleanup:
+            with self.assertRaisesRegex(sqlite3.IntegrityError, "rollback"):
+                admin.delete_batch(batch_id)
+            cleanup.assert_not_called()
+        self.assertEqual(db.get_chain_children(a), [b])
+        self.assertEqual(client.get(f"/api/chains/{batch_id}/canvas").json["run_id"], created["run_id"])
+        with closing(db.get_connection()) as conn, conn:
+            conn.execute("DROP TRIGGER abort_delete")
+
+        def reuse_during_cleanup(tasks):
+            self.assertEqual({item["task_id"] for item in tasks}, {a, b})
+            with closing(db.get_connection()) as conn:
+                for table in ("task_chain_edges", "task_batch_items", "workflow_snapshots", "task_batches",
+                              "task_control"):
+                    self.assertEqual(conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0], 0)
+                self.assertEqual(conn.execute("SELECT task_id FROM task_queue").fetchall(), [("9000",)])
+            self.assertEqual(db.create_batch("chain"), batch_id)
+
+        with patch.object(db, "cleanup_task_files", side_effect=reuse_during_cleanup) as cleanup:
+            admin.delete_batch(batch_id, run_id=created["run_id"])
+            cleanup.assert_called_once()
+        self.assertIsNotNone(db.get_batch(batch_id))
+
+    def test_legacy_chain_and_ordinary_task_survive_migration(self):
+        db.create_task("0001", "127.0.0.1", {"filename": "old"}, {})
+        db.create_task("0002", "127.0.0.1", {}, {}, status="COMPLETED")
+        with closing(db.get_connection()) as conn, conn:
+            conn.executescript("""
+                DROP TABLE task_batch_items;
+                CREATE TABLE task_batch_items (batch_id TEXT, task_id TEXT, task_category TEXT,
+                    item_label TEXT, created_at DATETIME, PRIMARY KEY (batch_id,task_id));
+                INSERT INTO task_batches (batch_id, batch_category) VALUES ('9501', 'chain');
+                INSERT INTO task_batch_items (batch_id,task_id,task_category) VALUES ('9501','0002','enhance');
+            """)
+        db.init_db()
+        db.init_db()
+        legacy = create_app().test_client().get("/api/chains/9501/canvas").json
+        self.assertTrue(legacy["legacy"])
+        self.assertIsNone(legacy["submitted_graph"])
+        self.assertEqual(legacy["children"][0]["task_id"], "0002")
+        self.assertEqual(json.loads(db.get_task("0001")["task_params"]), {"filename": "old"})
 
     def _complete_parent(self, task_id):
         result = self.root / "result.mp4"
@@ -386,6 +663,10 @@ class ChainDatabaseTests(unittest.TestCase):
                 client = create_app().test_client()
                 batch = client.get(f"/api/batches/{response.json['chain_id']}").json
                 self.assertEqual((batch["status"], batch["progress"]), ("COMPLETED", 100))
+                condition = batch["children"][0]
+                self.assertIs(condition["condition_result"], selected == "yes")
+                self.assertFalse(condition["result_available"])
+                self.assertEqual(condition["message"], "条件判断结果：" + ("成立" if selected == "yes" else "不成立"))
                 archive = client.get(f"/api/batches/{response.json['chain_id']}/result")
                 self.assertEqual(archive.status_code, 200)
                 with zipfile.ZipFile(io.BytesIO(archive.data)) as result_zip:
@@ -608,7 +889,7 @@ class ChainDatabaseTests(unittest.TestCase):
         self.assertEqual(response.status_code, 500)
         conn = db.get_connection()
         try:
-            for table in ("task_queue", "task_batches", "task_batch_items", "task_chain_edges"):
+            for table in ("task_queue", "task_batches", "task_batch_items", "task_chain_edges", "workflow_snapshots"):
                 self.assertEqual(conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0], 0)
         finally:
             conn.close()
@@ -649,7 +930,7 @@ class ChainDatabaseTests(unittest.TestCase):
                 "steps": json.dumps(steps),
             })
             self.assertEqual(response.status_code, 201, response.json)
-            self.assertEqual(set(response.json), {"chain_id", "task_ids"})
+            self.assertEqual(set(response.json), {"chain_id", "run_id", "task_ids", "node_task_map"})
             enhance_id, transcribe_id = response.json["task_ids"]
             enhance_params = json.loads(db.get_task(enhance_id)["task_params"])
             self.assertEqual(enhance_params["model_name"], "realesr-general-x4v3")

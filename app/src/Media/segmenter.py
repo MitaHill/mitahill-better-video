@@ -64,7 +64,9 @@ class ProgressRecorder:
         if not force and (time.time() - self._last_flush) < config.PROGRESS_FLUSH_SECONDS:
             return
         progress = self.p_base + int((self._pending_frame / self.total_frames) * self.p_scale)
-        db.update_task_status(self.task_id, "PROCESSING", progress, self._pending_message)
+        db.update_task_status(self.task_id, "PROCESSING", progress, self._pending_message,
+                              stage="enhance", unit_done=self._pending_frame,
+                              unit_total=self.total_frames, unit_label="帧")
         db.update_segment_progress(self.task_id, self.segment_key, self._pending_frame)
         if self._pending_message:
             logger.info(

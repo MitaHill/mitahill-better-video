@@ -10,7 +10,7 @@
       <option value="dark">深色</option>
       <option value="light">浅色</option>
     </select>
-    <span class="global-hw-pill">{{ TRANSCRIPTION_LITE ? "RK3588" : "NVIDIA GPU" }}</span>
+    <span class="global-hw-pill">{{ TRANSCRIPTION_LITE ? "RK3588" : "显卡加速" }}</span>
   </div>
 
   <TopCategoryTabs
@@ -21,7 +21,7 @@
   />
 
   <WorkflowCanvasStudio
-    v-if="activeCategory === 'chain'"
+    v-if="activeCategory === 'chain' && chain.ready.value"
     class="workbench-canvas"
     :workflow="chain"
     :get-field-policy="getFieldPolicy"
@@ -30,7 +30,6 @@
     :submit-error="submitError"
     :submit-warnings="submitWarnings"
     :submit-task="submitTask"
-    :status="status"
   >
     <TaskStatusPanel
       :status-query="statusQuery"
@@ -51,6 +50,14 @@
       @update:status-query="setStatusQuery"
     />
   </WorkflowCanvasStudio>
+
+  <div v-else-if="activeCategory === 'chain'" class="workflow-loading" role="status">
+    {{ chain.syncError.value || "正在读取工作流…" }}
+    <template v-if="chain.syncError.value">
+      <button type="button" @click="chain.retryLoad">重试</button>
+      <button type="button" @click="chain.openChain('')">返回草稿</button>
+    </template>
+  </div>
 
   <div v-else class="app-shell">
     <section class="panel-grid">
@@ -161,3 +168,14 @@ const {
   setStatusQuery,
 } = useWorkbenchController();
 </script>
+
+
+<style scoped>
+.workflow-loading {
+  min-height: 100dvh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+}
+</style>

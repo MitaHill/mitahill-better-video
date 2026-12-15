@@ -35,7 +35,7 @@
       <div v-if="status.is_batch && status.children?.length" class="notice" style="margin-top: 14px;">
         <div v-for="item in status.children" :key="item.task_id" class="task-child-row">
           <span>
-            {{ item.task_id }} · {{ item.item_label || item.task_category }}
+            {{ item.task_id }} · {{ (status.task_category !== 'chain' && item.item_label) || categoryLabel(item.task_category) }}
             <span v-if="item.status === 'PAUSED' && item.message">· {{ item.message }}</span>
           </span>
           <span class="task-child-actions">
@@ -61,7 +61,7 @@
 </template>
 
 <script setup>
-import { resolveStatusClass, statusText } from "../../composables/workbench/statusViewBuilders";
+import { categoryLabel, resolveStatusClass, statusText } from "../../composables/workbench/statusViewBuilders";
 import StatusParamTable from "./status/StatusParamTable.vue";
 import StatusPreviewGrid from "./status/StatusPreviewGrid.vue";
 import StatusProgressSummary from "./status/StatusProgressSummary.vue";

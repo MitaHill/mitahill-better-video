@@ -6,6 +6,9 @@ import {
   WORKFLOW_MAX_DAG_NODES,
   compileGraphToDag,
   edgeSourceHandle,
+  fileMeta,
+  positionOf,
+  validViewport,
   isWorkflowStep,
   normalizeMaxRetries,
   serializeWorkflowGraph,
@@ -42,7 +45,7 @@ const detectMediaKind = (file) => {
   return "video";
 };
 
-const applySerializedParams = (kind, state, params) => {
+export const applySerializedParams = (kind, state, params) => {
   if (!state || !params || typeof params !== "object") return;
   if (kind === "condition") {
     state.field = params.field ?? state.field;
@@ -59,10 +62,10 @@ const applySerializedParams = (kind, state, params) => {
     const f = state.enhanceForm;
     if (params.input_type) f.inputType = params.input_type;
     if (params.model_name) f.modelName = params.model_name;
-    if (params.upscale !== undefined) f.upscale = Number(params.upscale) || f.upscale;
-    if (params.tile !== undefined) f.tile = Number(params.tile) || f.tile;
+    if (params.upscale !== undefined) f.upscale = Number(params.upscale);
+    if (params.tile !== undefined) f.tile = Number(params.tile);
     if (params.denoise_strength !== undefined) f.denoise = Number(params.denoise_strength);
-    if (params.output_codec) f.outputCodec = params.output_codec;
+    if (params.output_codec != null) f.outputCodec = params.output_codec;
     if (params.crf !== undefined) f.crf = Number(params.crf);
     if (params.keep_audio !== undefined) f.keepAudio = String(params.keep_audio) !== "false";
     if (params.fp16 !== undefined) f.fp16 = String(params.fp16) !== "false";
@@ -71,17 +74,29 @@ const applySerializedParams = (kind, state, params) => {
     if (params.transcription_backend) f.transcriptionBackend = params.transcription_backend;
     if (params.transcribe_mode) f.transcribeMode = params.transcribe_mode;
     if (params.subtitle_format) f.subtitleFormat = params.subtitle_format;
-    if (params.whisper_model) f.whisperModel = params.whisper_model;
+    if (params.whisper_model != null) f.whisperModel = params.whisper_model;
     if (params.language) f.language = params.language;
     if (params.translate_to !== undefined) f.translateTo = String(params.translate_to || "");
-    if (params.temperature !== undefined) f.temperature = Number(params.temperature) || 0;
-    if (params.beam_size !== undefined) f.beamSize = Number(params.beam_size) || 5;
-    if (params.best_of !== undefined) f.bestOf = Number(params.best_of) || 5;
-    if (params.max_line_chars !== undefined) f.maxLineChars = Number(params.max_line_chars) || 42;
+    if (params.temperature !== undefined) f.temperature = Number(params.temperature);
+    if (params.beam_size !== undefined) f.beamSize = Number(params.beam_size);
+    if (params.best_of !== undefined) f.bestOf = Number(params.best_of);
+    if (params.max_line_chars !== undefined) f.maxLineChars = Number(params.max_line_chars);
   } else if (kind === "convert") {
     const f = state.convertForm;
-    if (params.convert_mode) f.convertMode = params.convert_mode;
-    if (params.output_format) f.outputFormat = params.output_format;
+    // 只恢复表单已有的标量字段，禁止把文件列表等写回表单。
+    for (const key of Object.keys(f)) {
+      const value = params[key.replace(/[A-Z]/g, (letter) => "_" + letter.toLowerCase())];
+      if (value == null) continue;
+      if (typeof f[key] === "number" && Number.isFinite(Number(value))) f[key] = Number(value);
+      else if (typeof f[key] === "boolean") f[key] = String(value) === "true";
+      else if (typeof f[key] === "string") f[key] = String(value);
+    }
+    if (params.watermark_timeline) {
+      const timeline = JSON.parse(params.watermark_timeline);
+      f.watermarkTimeline = timeline.map((segment) => Object.fromEntries(
+        Object.entries(segment).map(([key, value]) => [key.replace(/_([a-z])/g, (_, c) => c.toUpperCase()), value])
+      ));
+    }
   }
 };
 
@@ -91,6 +106,8 @@ export const useWorkflowGraph = ({ transcriptionRuntimeConfig, enhanceForm }) =>
   const selectedNodeId = ref("");
   const selectedEdgeId = ref("");
   const inputFile = ref(null);
+  const inputMeta = ref(null);
+  const viewport = ref(null);
   const inputPreviewUrl = ref("");
   const inputPreviewKind = ref("video");
   const graphNotice = ref("");
@@ -102,7 +119,7 @@ export const useWorkflowGraph = ({ transcriptionRuntimeConfig, enhanceForm }) =>
     const installed = Array.isArray(config?.installed_models)
       ? config.installed_models.map((item) => String(item || "").trim().toLowerCase()).filter(Boolean)
       : [];
-    if (!installed.length) return;
+    if (!installed.length || node.data.restored) return;
     const current = String(node.data.state.transcribeForm.whisperModel || "").trim().toLowerCase();
     if (installed.includes(current)) return;
     const active = String(config?.active_model || "").trim().toLowerCase();
@@ -114,7 +131,7 @@ export const useWorkflowGraph = ({ transcriptionRuntimeConfig, enhanceForm }) =>
     const codecs = enhanceForm?.outputCodecOptions;
     if (!Array.isArray(codecs) || !codecs.length) return;
     node.data.state.enhanceForm.outputCodecOptions = [...codecs];
-    if (!codecs.includes(node.data.state.enhanceForm.outputCodec)) {
+    if (!node.data.restored && !codecs.includes(node.data.state.enhanceForm.outputCodec)) {
       node.data.state.enhanceForm.outputCodec = codecs[0];
     }
   };
@@ -271,7 +288,7 @@ export const useWorkflowGraph = ({ transcriptionRuntimeConfig, enhanceForm }) =>
       return null;
     }
     if (TRANSCRIPTION_LITE && kind === "convert") {
-      graphNotice.value = "NanoPi M6 版暂不支持转换节点。";
+      graphNotice.value = "精简版暂不支持转换节点。";
       return null;
     }
     const maxX = nodes.value.reduce((acc, item) => Math.max(acc, item.position?.x || 0), 80);
@@ -382,6 +399,7 @@ export const useWorkflowGraph = ({ transcriptionRuntimeConfig, enhanceForm }) =>
       inputPreviewUrl.value = "";
     }
     inputFile.value = file || null;
+    inputMeta.value = fileMeta(file);
     if (!file) return;
     inputPreviewKind.value = detectMediaKind(file);
     if (typeof URL !== "undefined" && typeof URL.createObjectURL === "function") {
@@ -403,44 +421,66 @@ export const useWorkflowGraph = ({ transcriptionRuntimeConfig, enhanceForm }) =>
     () => edges.value.find((e) => e.id === selectedEdgeId.value) || null
   );
 
-  const exportJson = () => JSON.stringify(serializeWorkflowGraph(nodes.value, edges.value), null, 2);
+  const snapshot = () => serializeWorkflowGraph(nodes.value, edges.value, viewport.value, inputMeta.value);
+  const exportJson = () => JSON.stringify(snapshot(), null, 2);
 
   const importJson = (rawText) => {
     let parsed;
     try {
       parsed = JSON.parse(String(rawText || ""));
     } catch {
-      graphNotice.value = "导入失败：不是合法的 JSON 格式。";
+      graphNotice.value = "导入失败：工作流文件格式无效。";
       return false;
     }
     if (!Array.isArray(parsed?.nodes) || !Array.isArray(parsed?.edges)) {
-      graphNotice.value = "导入失败：缺少 nodes 或 edges 字段。";
+      graphNotice.value = "导入失败：缺少节点或连线。";
       return false;
     }
+    return restoreGraph(parsed);
+  };
+
+  const restoreGraph = (parsed, layout, meta) => {
     const restoredNodes = [];
     for (const item of parsed.nodes) {
       if (!item?.id || !Object.hasOwn(NODE_KIND_META, item.kind) || (TRANSCRIPTION_LITE && item.kind === "convert")) {
-        graphNotice.value = `导入失败：包含不支持的节点类型 ${item?.kind || "(空)"}。`;
+        graphNotice.value = `导入失败：包含不支持的节点类型。`;
         return false;
       }
       const node = createWorkflowNode(
         item.kind,
-        { x: Number(item.position?.x ?? 40), y: Number(item.position?.y ?? 120) },
+        positionOf(layout?.positions?.[item.id] ?? item.position ?? { x: 40, y: 120 }),
         String(item.id)
       );
-      applySerializedParams(item.kind, node.data.state, item.params);
+      node.data.restored = true;
+      try {
+        applySerializedParams(item.kind, node.data.state, item.params);
+      } catch {
+        graphNotice.value = "工作流节点参数无效。";
+        return false;
+      }
+      if (item.max_retries != null && node.data.state) node.data.state.maxRetries = normalizeMaxRetries(item.max_retries);
       restoredNodes.push(node);
     }
     const idSet = new Set(restoredNodes.map((n) => n.id));
+    if (idSet.size !== restoredNodes.length) {
+      graphNotice.value = "工作流包含重复的节点编号。";
+      return false;
+    }
     const restoredEdges = parsed.edges
       .filter((e) => e?.source && e?.target && idSet.has(String(e.source)) && idSet.has(String(e.target)))
       .map((e) => makeEdge(String(e.source), String(e.target), edgeSourceHandle(e), e.id ? String(e.id) : ""));
 
+    setInputFile(null);
+    inputMeta.value = fileMeta(meta ?? parsed.inputMeta ?? parsed.input_meta);
+    const view = validViewport(layout?.viewport) ? layout.viewport : parsed.viewport;
+    viewport.value = validViewport(view) ? { ...view } : null;
+    activeTemplate.value = "";
     nodes.value = restoredNodes;
     edges.value = restoredEdges;
     selectedNodeId.value = restoredNodes[0]?.id || "";
     selectedEdgeId.value = "";
-    graphNotice.value = "工作流模板已导入（请重新选择输入媒体文件）。";
+    if (parsed.nodes.length && parsed.nodes.every((n) => !n.position && !layout?.positions?.[n.id])) autoLayout();
+    graphNotice.value = "工作流已导入，运行前请重新选择输入文件。";
     return true;
   };
 
@@ -458,11 +498,10 @@ export const useWorkflowGraph = ({ transcriptionRuntimeConfig, enhanceForm }) =>
     if (compiled.error || !compiled.payload) {
       throw new Error(compiled.error || "工作流配置不完整。");
     }
-    return compiled.payload;
+    const canvas = snapshot();
+    return { ...compiled.payload, canvas_snapshot: { ...canvas, input_meta: canvas.inputMeta } };
   };
 
-  // 初始化默认模板
-  applyTemplate("enhance_transcribe");
 
   return {
     nodes,
@@ -472,6 +511,10 @@ export const useWorkflowGraph = ({ transcriptionRuntimeConfig, enhanceForm }) =>
     selectedNode,
     selectedEdge,
     inputFile,
+    inputMeta,
+    viewport,
+    snapshot,
+    restoreGraph,
     inputPreviewUrl,
     inputPreviewKind,
     graphNotice,

@@ -22,7 +22,7 @@ def _process_control_task(task, category, params):
         result = evaluate_condition(params, video_info)
         video_info["condition_result"] = result
         status, progress = "COMPLETED", 100
-        message = "条件判断结果：" + ("true" if result else "false")
+        message = "条件判断结果：" + ("成立" if result else "不成立")
     else:
         status, progress = "PAUSED", 0
         note = (params.get("note") or "").strip()
@@ -53,14 +53,14 @@ def process_task(task):
         if category in CONTROL_CATEGORIES:
             _process_control_task(task, category, params)
             return
-        db.update_task_status(task_id, "PROCESSING", 0, "Initializing...")
+        db.update_task_status(task_id, "PROCESSING", 0, "正在初始化", stage="prepare")
         send_event(
             {
                 "task_id": task_id,
                 "task_category": category,
                 "status": "PROCESSING",
                 "progress": 0,
-                "message": "Initializing...",
+                "message": "正在初始化",
                 "stage": "prepare",
                 "updated_at": datetime.now(timezone.utc).isoformat(),
             }

@@ -8,7 +8,12 @@
     <VueFlow
       v-model:nodes="workflow.nodes.value"
       v-model:edges="workflow.edges.value"
-      :fit-view-on-init="true"
+      :default-viewport="initialViewport"
+      :fit-view-on-init="!initialViewport"
+      :nodes-connectable="!workflow.legacy.value"
+      :delete-key-code="workflow.legacy.value ? null : 'Backspace'"
+      @init="restoreViewport"
+      @viewport-change="workflow.viewport.value = $event"
       :min-zoom="0.15"
       :max-zoom="1.8"
       class="wf-vue-flow"
@@ -18,7 +23,7 @@
       @pane-click="onPaneClick"
     >
       <Background :gap="22" :size="2" pattern-color="var(--wf-dot)" />
-      <Controls position="bottom-left" />
+      <Controls v-localize-controls position="bottom-left" :show-interactive="!workflow.legacy.value" />
 
       <template #node-workflowNode="nodeProps">
         <WorkflowNodeCard
@@ -30,7 +35,15 @@
           :input-file="workflow.inputFile.value"
           :input-preview-url="workflow.inputPreviewUrl.value"
           :input-preview-kind="workflow.inputPreviewKind.value"
-          :output-summary="outputSummary"
+          :input-meta="workflow.inputMeta.value"
+          :zoom="viewport.zoom"
+          :legacy="workflow.legacy.value"
+          :runtime="runtime.nodeRuntime.value[nodeProps.id]"
+          :chain-id="runtime.activeChainId.value"
+          :output="runtime.outputs.value[nodeProps.id]"
+          :resume-pending="workflow.resumePending"
+          :resume-task="workflow.resumeTask"
+          :output-summary="nodeProps.data.kind === 'output' ? outputSummary(nodeProps.id) : ''"
           :run-status-text="runStatusText"
           :on-file-change="workflow.onChainFileChange"
           :on-remove="workflow.removeNode"
@@ -38,7 +51,10 @@
       </template>
     </VueFlow>
 
-    <div class="wf-island wf-actions">
+    <div v-if="workflow.legacy.value" class="wf-island wf-actions">
+      <button class="wf-tool-btn" type="button" @click="workflow.openChain('')">返回草稿</button>
+    </div>
+    <div v-else class="wf-island wf-actions">
       <div class="wf-menu-wrap">
         <button
           type="button"
@@ -87,8 +103,8 @@
           <div class="wf-menu-divider"></div>
           <div class="wf-menu-section-title">画布操作</div>
           <button type="button" class="wf-menu-item" @click="runAutoLayout">自动排版</button>
-          <button type="button" class="wf-menu-item" @click="onExportClick">导出 JSON</button>
-          <button type="button" class="wf-menu-item" @click="openImportPicker">导入 JSON</button>
+          <button type="button" class="wf-menu-item" @click="onExportClick">导出工作流文件</button>
+          <button type="button" class="wf-menu-item" @click="openImportPicker">导入工作流文件</button>
         </div>
       </div>
 
@@ -102,10 +118,12 @@
     </div>
 
     <div
-      v-if="submitError || workflow.graphNotice.value || submitWarnings || workflow.selectedEdge.value"
+      v-if="submitError || workflow.syncError.value || workflow.statusError.value || workflow.graphNotice.value || submitWarnings || workflow.selectedEdge.value"
       class="wf-island wf-feedback"
       role="status"
     >
+      <span v-if="workflow.syncError.value" class="wf-notice-err">{{ workflow.syncError.value }}</span>
+      <span v-if="workflow.statusError.value && !drawerOpen" class="wf-notice-err">{{ workflow.statusError.value }}</span>
       <span v-if="submitError" class="wf-notice-err">{{ submitError }}</span>
       <span v-if="workflow.graphNotice.value">{{ workflow.graphNotice.value }}</span>
       <span v-if="submitWarnings" class="wf-notice-warn">{{ submitWarnings }}</span>
@@ -127,16 +145,15 @@
         :aria-expanded="drawerOpen"
         @click="drawerOpen = !drawerOpen"
       >
-        <span class="wf-status-label">任务状态 · {{ runStatusText }}</span>
+        <span class="wf-status-label"><span class="wf-indicator" aria-hidden="true">●</span> {{ runStatusText }}</span>
         <span class="wf-stats">
           节点 {{ workflow.nodes.value.length }} · 连线 {{ workflow.edges.value.length }}
-          <small>{{ buildInfo.channel }} <code>{{ buildInfo.gitHash }}</code></small>
         </span>
         <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
           <path d="m3 10 5-5 5 5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
         </svg>
       </button>
-      <section v-show="drawerOpen" id="wf-status-drawer" class="wf-island wf-drawer" aria-label="任务状态">
+      <section v-show="drawerOpen" id="wf-status-drawer" class="wf-island wf-drawer" aria-label="查询任务">
         <slot />
       </section>
     </div>
@@ -165,10 +182,20 @@ const props = defineProps({
   submitError: { type: String, required: true },
   submitWarnings: { type: String, required: true },
   submitTask: { type: Function, required: true },
-  status: { type: Object, default: null },
 });
 
-const buildInfo = __BUILD_INFO__;
+const { runtime } = props.workflow;
+const initialViewport = props.workflow.viewport.value ?? undefined;
+const vLocalizeControls = {
+  mounted(element) {
+    const labels = { zoomin: "放大", zoomout: "缩小", fitview: "适应画布", interactive: "锁定或解锁画布" };
+    for (const [key, label] of Object.entries(labels)) {
+      const button = element.querySelector(`.vue-flow__controls-${key}`);
+      button?.setAttribute("title", label);
+      button?.setAttribute("aria-label", label);
+    }
+  },
+};
 const nodeOptions = [
   { kind: "enhance", label: "超分增强" },
   { kind: "transcribe", label: "转录与翻译" },
@@ -200,10 +227,14 @@ const addNode = (kind) => {
 };
 
 const runWorkflow = async () => {
-  if (await props.submitTask()) drawerOpen.value = true;
+  drawerOpen.value = false;
+  await props.submitTask();
 };
 
-const { fitView } = useVueFlow();
+const { fitView, setViewport, viewport } = useVueFlow();
+const restoreViewport = () => {
+  if (initialViewport) setViewport(initialViewport);
+};
 const nodesInitialized = useNodesInitialized();
 const fitPending = ref(false);
 
@@ -258,14 +289,18 @@ const onExportClick = () => {
   link.download = `better-video-workflow-${Date.now()}.json`;
   link.click();
   URL.revokeObjectURL(url);
-  props.workflow.graphNotice.value = "已导出工作流 JSON 文件。";
+  props.workflow.graphNotice.value = "已导出工作流文件。";
 };
 
 const onImportFileChange = async (event) => {
   const file = event?.target?.files?.[0];
   if (!file) return;
   const text = await file.text();
-  if (props.workflow.importJson(text)) fitPending.value = true;
+  if (props.workflow.importJson(text)) {
+    const view = props.workflow.viewport.value;
+    fitPending.value = !view;
+    if (view) setViewport(view);
+  }
   event.target.value = "";
 };
 
@@ -274,35 +309,33 @@ const describeUpstream = (node) => {
   if (kind === "transcribe") {
     const mode = node.data?.state?.transcribeForm?.transcribeMode;
     if (mode === "subtitled_video") return "带软字幕视频";
-    if (mode === "subtitle_and_video_zip") return "字幕 + 视频 ZIP";
-    return "字幕与文本 ZIP";
+    if (mode === "subtitle_and_video_zip") return "字幕 + 视频压缩包";
+    return "字幕与文本压缩包";
   }
   if (kind === "enhance") return "超分增强媒体";
   if (kind === "convert") return "格式转换产物";
   return "原始媒体";
 };
 
-const outputSummary = computed(() => {
-  const outNode = props.workflow.nodes.value.find((n) => n.data?.kind === "output");
-  if (!outNode) return "无输出节点";
-  const incoming = props.workflow.edges.value.filter((e) => e.target === outNode.id);
-  if (!incoming.length) return "未连接上游节点";
-  const nodeById = new Map(props.workflow.nodes.value.map((n) => [n.id, n]));
+const outputSummary = (id) => {
+  const output = runtime.outputs.value[id];
+  const incoming = props.workflow.edges.value.filter((e) => e.target === id);
+  const nodes = new Map(props.workflow.nodes.value.map((n) => [n.id, n]));
   const labels = incoming
-    .map((e) => nodeById.get(e.source))
-    .filter(Boolean)
-    .map(describeUpstream);
-  return labels.length ? Array.from(new Set(labels)).join("、") : "未连接上游节点";
-});
+    .filter((edge) => !output || output.task_ids.includes(runtime.nodeRuntime.value[edge.source]?.taskId))
+    .map((edge) => nodes.get(edge.source)).filter(Boolean).map(describeUpstream);
+  const summary = [...new Set(labels)].join("、");
+  if (output) return output.result_count ? `${output.result_count} 件 · ${summary}` : "暂无可下载产物";
+  return summary || "未连接上游节点";
+};
 
 const runStatusText = computed(() => {
-  const st = String(props.status?.status || "").toUpperCase();
-  if (!st) return "就绪";
-  if (st === "PAUSED" || props.status.children?.some((child) => child.status === "PAUSED")) {
-    return "等待人工确认";
-  }
-  if (st === "PROCESSING") return `处理中 ${Math.round(props.status.progress ?? 0)}%`;
-  return statusText(st);
+  const batch = runtime.batch.value;
+  if (!batch) return "就绪";
+  const text = batch.status === "PROCESSING"
+    ? `处理中 ${Math.round(batch.progress ?? 0)}%`
+    : statusText(batch.status);
+  return `${runtime.activeChainId.value} · ${text}`;
 });
 </script>
 
@@ -535,8 +568,8 @@ const runStatusText = computed(() => {
   color: var(--text-muted);
 }
 
-.wf-stats small {
-  font-size: 10px;
+.wf-indicator {
+  color: var(--accent);
 }
 
 .wf-drawer {

@@ -1,7 +1,7 @@
 <template>
   <div>
     <div class="field">
-      <label>任务 ID</label>
+      <label>任务编号</label>
       <div class="task-pin-field">
         <input
           v-for="(digit, index) in pinDigits"
@@ -9,6 +9,7 @@
           :ref="(el) => setPinInputRef(el, index)"
           :value="digit"
           :class="['task-pin-box', 'task-pin-input', { 'is-active': activeIndex === index, 'is-filled': Boolean(digit) }]"
+          :aria-label="`任务编号第 ${index + 1} 位`"
           inputmode="numeric"
           pattern="[0-9]*"
           maxlength="1"
@@ -20,7 +21,7 @@
           @paste="onPinPaste(index, $event)"
         />
       </div>
-      <p class="notice" style="margin-top: 10px;">输入4位数字</p>
+      <p class="notice" style="margin-top: 10px;">输入 4 位数字</p>
     </div>
 
     <div class="status-row">
@@ -31,7 +32,7 @@
     </div>
 
     <div v-if="displayTaskIds.length" class="notice task-id-panel" style="margin-top: 12px;">
-      <div class="task-id-header"><span>{{ status?.is_batch ? "子任务 ID：" : "任务 ID：" }}</span></div>
+      <div class="task-id-header"><span>{{ status?.is_batch ? "子任务编号：" : "任务编号：" }}</span></div>
       <div class="task-id-list">
         <button
           v-for="id in displayTaskIds"
