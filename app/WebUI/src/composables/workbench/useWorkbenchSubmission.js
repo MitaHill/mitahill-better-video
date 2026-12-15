@@ -39,8 +39,10 @@ export const useWorkbenchSubmission = ({
     try {
       const submitter = resolveSubmitter(activeCategory.value);
       await submitter(submissionContext);
+      return taskIds.value.length > 0;
     } catch (error) {
       submitError.value = error.message;
+      return false;
     } finally {
       loading.submit = false;
     }

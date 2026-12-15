@@ -1,6 +1,43 @@
 <template>
-  <div class="app-shell">
+  <WorkflowCanvasStudio
+    v-if="activeCategory === 'chain'"
+    class="workbench-canvas"
+    :style="tabStart"
+    :theme-mode="themeMode"
+    :workflow="chain"
+    :get-field-policy="getFieldPolicy"
+    :transcription-runtime-config="transcriptionRuntimeConfig"
+    :loading-submit="loading.submit"
+    :submit-error="submitError"
+    :submit-warnings="submitWarnings"
+    :submit-task="submitTask"
+    :status="status"
+    @update:theme-mode="onThemeModeChange"
+    @switch-category="switchCategory"
+  >
+    <TaskStatusPanel
+      :status-query="statusQuery"
+      :status="status"
+      :status-class="statusClass"
+      :progress-details="progressDetails"
+      :resolution="resolution"
+      :task-ids="taskIds"
+      :preview="preview"
+      :live="live"
+      :is-preview-supported="isPreviewSupported"
+      :param-rows="paramRows"
+      :status-error="statusError"
+      :fetch-status="fetchStatus"
+      :resume-task="resumeTask"
+      :resume-pending="resumePending"
+      :download-result="downloadResult"
+      @update:status-query="setStatusQuery"
+    />
+  </WorkflowCanvasStudio>
+
+  <div v-else class="app-shell">
     <WorkbenchHeader
+      :style="tabStart"
       :theme-mode="themeMode"
       :active-category="activeCategory"
       @update:theme-mode="onThemeModeChange"
@@ -8,40 +45,7 @@
     />
 
     <section class="panel-grid">
-      <template v-if="activeCategory === 'chain'">
-        <WorkflowCanvasStudio
-          :workflow="chain"
-          :get-field-policy="getFieldPolicy"
-          :transcription-runtime-config="transcriptionRuntimeConfig"
-          :loading-submit="loading.submit"
-          :submit-error="submitError"
-          :submit-warnings="submitWarnings"
-          :submit-task="submitTask"
-          :status="status"
-        />
-
-        <TaskStatusPanel
-          style="grid-column: 1 / -1;"
-          :status-query="statusQuery"
-          :status="status"
-          :status-class="statusClass"
-          :progress-details="progressDetails"
-          :resolution="resolution"
-          :task-ids="taskIds"
-          :preview="preview"
-          :live="live"
-          :is-preview-supported="isPreviewSupported"
-          :param-rows="paramRows"
-          :status-error="statusError"
-          :fetch-status="fetchStatus"
-          :resume-task="resumeTask"
-          :resume-pending="resumePending"
-          :download-result="downloadResult"
-          @update:status-query="setStatusQuery"
-        />
-      </template>
-
-      <template v-else-if="activeCategory !== 'admin'">
+      <template v-if="activeCategory !== 'admin'">
         <TaskCreatePanel
           :active-category="activeCategory"
           :enhance-form="enhanceForm"
@@ -95,6 +99,9 @@
 </template>
 
 <script setup>
+import { ref, watch } from "vue";
+import { computeActiveIndex, computeSliderStyle } from "../components/navigation/topTabsLayout";
+import { CATEGORY_TABS } from "../constants/workbench";
 import TaskCreatePanel from "../components/workbench/TaskCreatePanel.vue";
 import TaskStatusPanel from "../components/workbench/TaskStatusPanel.vue";
 import WorkbenchHeader from "../components/workbench/WorkbenchHeader.vue";
@@ -145,4 +152,12 @@ const {
   switchCategory,
   setStatusQuery,
 } = useWorkbenchController();
+
+// 切换布局会重新挂载页签，让新滑块从上一个页签的位置开始过渡。
+const tabStart = ref(null);
+watch(activeCategory, (current, previous) => {
+  if (current !== "chain" && previous !== "chain") return;
+  const index = computeActiveIndex(CATEGORY_TABS, previous);
+  tabStart.value = { "--tab-start": computeSliderStyle(index, CATEGORY_TABS.length).left };
+});
 </script>
