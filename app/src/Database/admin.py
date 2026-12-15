@@ -404,7 +404,7 @@ def delete_batch(batch_id: str) -> None:
     active = [
         item.get("task_id")
         for item in items
-        if str(item.get("status") or "").upper() in {"PENDING", "PROCESSING"}
+        if str(item.get("status") or "").upper() in {"PENDING", "PROCESSING", "WAITING"}
     ]
     if active:
         raise ValueError("批次中存在排队中或处理中的任务")

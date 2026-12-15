@@ -49,7 +49,7 @@ jobs:
           tests_mount="$PWD/scripts/tests:/workspace/tests:ro"
           docker run --rm -e PYTHONPYCACHEPREFIX=/tmp/bettervideo-pycache "$image" python -m compileall -q app/src
           docker run --rm -v "$tests_mount" "$image" python -m unittest -v \
-            tests.test_transcription_lite tests.test_rknn_probe tests.test_whisper_rknn_engine \
+            tests.test_transcription_lite tests.test_task_chain tests.test_rknn_probe tests.test_whisper_rknn_engine \
             tests.test_rknn_sr tests.test_scribe_engine tests.test_subtitle_formatting \
             tests.test_translation tests.test_task_process_supervisor tests.test_banner
           docker run --rm -e BETTERVIDEO_TRANSCRIPTION_LITE=0 -v "$tests_mount" "$image" \

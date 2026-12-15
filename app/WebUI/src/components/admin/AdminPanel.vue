@@ -138,6 +138,10 @@
             :translation-result="debugTools.translationTestResult"
             :on-test-model="testTranscriptionModel"
             :on-test-translation="testTranslationProvider"
+            :loading-hardware="debugTools.loadingHardwareTest"
+            :hardware-error="debugTools.hardwareTestError"
+            :hardware-result="debugTools.hardwareTestResult"
+            :on-test-hardware="testRknnHardware"
           />
 
           <AdminLogsPanel
@@ -159,7 +163,6 @@
 </template>
 
 <script setup>
-import { TRANSCRIPTION_LITE } from "../../constants/edition";
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { io } from "socket.io-client";
 
@@ -219,6 +222,7 @@ const {
   cancelModelDownloadJob,
   deleteModelDownloadJob,
   testTranscriptionModel,
+  testRknnHardware,
   testTranslationProvider,
   testElevenLabs,
   fetchAdminLogs,

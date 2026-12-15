@@ -19,7 +19,7 @@ _VALID_TRANSLATION_FALLBACK_MODES = {"model_full_text", "source_text"}
 def default_transcription_config() -> Dict[str, Any]:
     default_model = get_default_whisper_model_id()
     return {
-        "version": 1,
+        "version": 2,
         "transcription": {
             "backend": config.DEFAULT_TRANSCRIPTION_BACKEND,
             "active_model": default_model,
@@ -29,12 +29,12 @@ def default_transcription_config() -> Dict[str, Any]:
             "provider": config.TRANSCRIPTION_TRANSLATOR_PROVIDER or "none",
             "base_url": config.TRANSCRIPTION_TRANSLATOR_BASE_URL,
             "model": config.TRANSCRIPTION_TRANSLATOR_MODEL,
-            "api_key": "" if config.TRANSCRIPTION_LITE else config.TRANSCRIPTION_TRANSLATOR_API_KEY,
+            "api_key": config.TRANSCRIPTION_TRANSLATOR_API_KEY,
             "prompt": config.TRANSCRIPTION_TRANSLATOR_PROMPT,
             "fallback_mode": "model_full_text",
         },
         "elevenlabs": {
-            "api_key": "",
+            "api_key": config.ELEVENLABS_API_KEY,
         },
         "download": {
             "aria2": {
@@ -82,6 +82,7 @@ def _normalize_whisper_config(transcription):
 def _normalize_config(raw: Dict[str, Any]) -> Dict[str, Any]:
     defaults = default_transcription_config()
     merged = _deep_merge(defaults, raw or {})
+    merged["version"] = defaults["version"]
 
     _normalize_whisper_config(merged["transcription"])
 
@@ -105,9 +106,6 @@ def _normalize_config(raw: Dict[str, Any]) -> Dict[str, Any]:
     }
 
     if config.TRANSCRIPTION_LITE:
-        for field in ("provider", "base_url", "model", "api_key"):
-            merged["translation"][field] = defaults["translation"][field]
-        merged["elevenlabs"]["api_key"] = ""
         merged.pop("runtime", None)
 
     aria2 = merged["download"].get("aria2") or {}
@@ -156,7 +154,18 @@ def _normalize_config(raw: Dict[str, Any]) -> Dict[str, Any]:
 
 def get_transcription_config() -> Dict[str, Any]:
     current = db_transcription.get_transcription_config(default_transcription_config)
-    normalized = _normalize_config(current)
+    # 旧版 M6 没有 runtime 段，服务地址和密钥一直由部署配置接管。首次升级时补回。
+    if config.TRANSCRIPTION_LITE and current.get("version") == 1 and "runtime" not in current:
+        defaults = default_transcription_config()
+        current_for_normalization = _deep_merge(current, {
+            "translation": {
+                field: defaults["translation"][field] for field in ("provider", "base_url", "model", "api_key")
+            },
+            "elevenlabs": defaults["elevenlabs"],
+        })
+    else:
+        current_for_normalization = current
+    normalized = _normalize_config(current_for_normalization)
     if normalized != current:
         db_transcription.set_transcription_config(normalized)
     return normalized
@@ -186,15 +195,11 @@ def get_public_transcription_config() -> Dict[str, Any]:
     current["elevenlabs"] = elevenlabs
     if config.TRANSCRIPTION_LITE:
         translation = current["translation"]
-        translation.pop("api_key", None)
-        translation["api_key_configured"] = bool(config.TRANSCRIPTION_TRANSLATOR_API_KEY)
-        elevenlabs["api_key_configured"] = bool(config.ELEVENLABS_API_KEY)
+        translation["api_key_configured"] = bool(translation.pop("api_key", ""))
     return current
 
 
 def get_elevenlabs_api_key() -> str:
-    if config.TRANSCRIPTION_LITE:
-        return config.ELEVENLABS_API_KEY
     current = get_transcription_config()
     return str((current.get("elevenlabs") or {}).get("api_key") or "").strip()
 
@@ -203,12 +208,8 @@ def get_parser_defaults() -> Dict[str, Any]:
     current = get_transcription_config()
     transcription = current.get("transcription") or {}
     translation = current.get("translation") or {}
-    if config.TRANSCRIPTION_LITE:
-        translation_api_key = config.TRANSCRIPTION_TRANSLATOR_API_KEY
-        elevenlabs_api_key = config.ELEVENLABS_API_KEY
-    else:
-        translation_api_key = translation.get("api_key")
-        elevenlabs_api_key = (current.get("elevenlabs") or {}).get("api_key")
+    translation_api_key = translation.get("api_key")
+    elevenlabs_api_key = (current.get("elevenlabs") or {}).get("api_key")
     default_model = get_default_whisper_model_id()
     return {
         "transcription_backend": str(transcription.get("backend") or "whisper").strip().lower(),

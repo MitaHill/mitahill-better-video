@@ -45,7 +45,7 @@
           <option value="elevenlabs" :disabled="!elevenLabsConfigured">ElevenLabs Scribe v2（云端）</option>
         </select>
         <p v-if="!elevenLabsConfigured" class="notice">
-          {{ TRANSCRIPTION_LITE ? "如需使用 ElevenLabs，请在部署目录的 .env 中配置 ELEVENLABS_API_KEY。" : "可在管理中心配置 ElevenLabs API Key。" }}
+          可在管理中心配置 ElevenLabs API Key。
         </p>
       </div>
       <div v-if="transcribeForm.transcriptionBackend === 'whisper'" class="field compact">
@@ -73,7 +73,7 @@
 
     <div class="field compact">
       <label>翻译到</label>
-      <p v-if="TRANSCRIPTION_LITE && !runtimeConfig?.translation?.enabled" class="notice">选用翻译前，请在部署目录的 .env 中配置 DeepSeek。</p>
+      <p v-if="TRANSCRIPTION_LITE && !runtimeConfig?.translation?.enabled" class="notice">选用翻译前，请在管理中心配置翻译源。</p>
       <select v-model="transcribeForm.translateTo" :disabled="isDisabled('translateTo')">
         <option value="">不翻译</option>
         <option v-for="item in translateTargetOptions" :key="item.value" :value="item.value">{{ item.label }}</option>

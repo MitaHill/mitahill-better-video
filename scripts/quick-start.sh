@@ -141,10 +141,14 @@ check_gpu() {
   fi
 
   command -v "$nvidia_smi" >/dev/null 2>&1 || fail "$(msg nvidia_missing)"
-  "$nvidia_smi" >/tmp/mitahill-better-video-start-nvidia-smi.log 2>&1 || {
-    cat /tmp/mitahill-better-video-start-nvidia-smi.log >&2
+  local log_file
+  log_file="$(mktemp)"
+  if ! "$nvidia_smi" >"$log_file" 2>&1; then
+    cat "$log_file" >&2
+    rm -f "$log_file"
     fail "$(msg nvidia_failed)"
-  }
+  fi
+  rm -f "$log_file"
 }
 
 check_network() {

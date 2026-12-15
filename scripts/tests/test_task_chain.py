@@ -1,10 +1,15 @@
+import io
+import json
 import logging
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from app.src.Api.app_factory import create_app
+from app.src.Api.routes import chains
 from app.src.Api.services import chain_tasks
+from app.src.Config import settings as config
 from app.src.Database import admin, core as db
 from app.src.Worker import chain, loop
 
@@ -199,14 +204,16 @@ class ChainValidationTests(unittest.TestCase):
             {"category": "convert", "params": {"convert_mode": "export_frames"}},
             {"category": "enhance"},
         ]
-        self.assertIn("多个文件", chain_tasks._validate_steps(steps))
+        with patch.object(config, "TRANSCRIPTION_LITE", False):
+            self.assertIn("多个文件", chain_tasks._validate_steps(steps))
 
     def test_multi_output_convert_mode_is_fine_as_last_step(self):
         steps = [
             {"category": "enhance"},
             {"category": "convert", "params": {"convert_mode": "export_frames"}},
         ]
-        self.assertIsNone(chain_tasks._validate_steps(steps))
+        with patch.object(config, "TRANSCRIPTION_LITE", False):
+            self.assertIsNone(chain_tasks._validate_steps(steps))
 
     def test_step_count_is_capped(self):
         steps = [{"category": "enhance"}] * (chain_tasks.CHAIN_MAX_STEPS + 1)
@@ -242,7 +249,8 @@ class ChainDatabaseTests(unittest.TestCase):
         source = self.root / "source.mp4"
         source.write_bytes(b"video")
         saved = [{"upload_path": str(source)}]
-        with patch.object(chain_tasks, "save_uploaded_files", return_value=(saved, None)), \
+        with patch.object(config, "TRANSCRIPTION_LITE", False), \
+                patch.object(chain_tasks, "save_uploaded_files", return_value=(saved, None)), \
                 patch("app.src.Utils.media_items.ffprobe_info", return_value=dict(FAKE_PROBE)):
             return chain_tasks.create_chain(
                 object(), [{"category": "convert"}, {"category": "convert"}],
@@ -261,6 +269,48 @@ class ChainDatabaseTests(unittest.TestCase):
         self.assertEqual([db.get_task(i)["status"] for i in ids], ["PENDING", "WAITING"])
         self.assertEqual(len(db.list_batch_items(batch_id)), 2)
         self.assertEqual(db.get_task(ids[0])["chain_next_task_id"], ids[1])
+
+    def test_lite_chain_passes_rknn_enhanced_video_to_transcription(self):
+        steps = [
+            {"category": "enhance", "params": {"upscale": 4}},
+            {"category": "transcribe", "params": {"translate_to": "zh"}},
+        ]
+        with (
+            patch.multiple(config, TRANSCRIPTION_LITE=True, TRANSCRIPTION_TRANSLATOR_PROVIDER="openai_compatible",
+                           TRANSCRIPTION_TRANSLATOR_BASE_URL="http://ollama:11434/v1",
+                           TRANSCRIPTION_TRANSLATOR_MODEL="qwen", TRANSCRIPTION_TRANSLATOR_API_KEY=""),
+            patch.multiple(chains, OUTPUT_ROOT=self.root / "output", UPLOAD_ROOT=self.root / "upload"),
+            patch("app.src.Api.task_parsers.enhance.normalize_output_codec", return_value="h265"),
+            patch("app.src.Api.routes.transcriptions_handlers.params.build_whisper_model_entry",
+                  return_value={"installed": True}),
+            patch("app.src.Utils.media_items.ffprobe_info", return_value=dict(FAKE_PROBE)),
+        ):
+            client = create_app().test_client()
+            response = client.post("/api/chains", data={
+                "file": (io.BytesIO(b"source"), "source.mp4"),
+                "steps": json.dumps(steps),
+            })
+            self.assertEqual(response.status_code, 201, response.json)
+            enhance_id, transcribe_id = response.json["task_ids"]
+            enhance_params = json.loads(db.get_task(enhance_id)["task_params"])
+            self.assertEqual(enhance_params["model_name"], "realesr-general-x4v3")
+            self.assertEqual(enhance_params["output_codec"], "h265")
+            self.assertTrue(enhance_params["keep_audio"])
+            self.assertEqual(db.get_task(transcribe_id)["status"], "WAITING")
+
+            result_path = self.root / "rk-enhanced.mp4"
+            result_path.write_bytes(b"enhanced video")
+            db.update_task_result(enhance_id, result_path)
+            db.update_task_status(enhance_id, "COMPLETED", progress=100)
+            chain.advance_chain(enhance_id)
+
+        transcribe_task = db.get_task(transcribe_id)
+        self.assertEqual(transcribe_task["status"], "PENDING")
+        transcribe_params = json.loads(transcribe_task["task_params"])
+        self.assertEqual(transcribe_params["media_files"][0]["upload_path"], str(result_path))
+        self.assertEqual(transcribe_params["translate_to"], "zh")
+        self.assertEqual(transcribe_params["translator_model"], "qwen")
+        self.assertNotIn("translator_api_key", transcribe_params)
 
     def test_insert_failure_rolls_back_entire_chain(self):
         add_item = db.add_batch_item

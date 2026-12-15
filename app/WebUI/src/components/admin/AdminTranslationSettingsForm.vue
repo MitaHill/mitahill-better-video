@@ -1,13 +1,5 @@
 <template>
-  <div v-if="TRANSCRIPTION_LITE" class="panel admin-card">
-    <h2>DeepSeek 翻译</h2>
-    <p class="notice">通过部署目录的 .env 设置 DEEPSEEK_API_KEY、DEEPSEEK_BASE_URL 和 DEEPSEEK_MODEL。</p>
-    <p class="notice">服务地址 {{ configData.translation?.base_url || "未配置" }}</p>
-    <p class="notice">模型 {{ configData.translation?.model || "未配置" }}</p>
-    <p class="notice">API Key {{ configData.translation?.api_key_configured ? "已配置" : "未配置" }}</p>
-    <p v-if="error" class="notice" style="color: var(--accent-2);">{{ error }}</p>
-  </div>
-  <div v-else class="panel admin-card">
+  <div class="panel admin-card">
     <h2>翻译源设置</h2>
     <p class="notice" style="margin-bottom: 10px;">用于配置转录后的翻译链路，调试菜单可直接测试当前配置。</p>
 
@@ -39,7 +31,16 @@
       </div>
       <div class="field compact">
         <label>API Key</label>
-        <input v-model="local.apiKey" :disabled="loading" placeholder="按兼容服务要求填写，可留空" />
+        <input
+          v-model="local.apiKey"
+          :type="TRANSCRIPTION_LITE ? 'password' : 'text'"
+          :disabled="loading || (keepStoredKey && local.clearApiKey)"
+          :placeholder="keepStoredKey ? '已配置，留空则保留' : '按兼容服务要求填写，可留空'"
+        />
+        <label v-if="keepStoredKey">
+          <input v-model="local.clearApiKey" type="checkbox" :disabled="loading" />
+          保存时移除现有密钥
+        </label>
       </div>
     </div>
 
@@ -124,6 +125,7 @@ const local = reactive({
   baseUrl: "",
   model: "",
   apiKey: "",
+  clearApiKey: false,
   prompt: "",
   fallbackMode: "model_full_text",
   previewTargetLanguage: "zh",
@@ -192,6 +194,11 @@ const previewSystemPrompt = computed(() => {
   return renderCustomPrompt(local.prompt, local.previewTargetLanguage);
 });
 
+const keepStoredKey = computed(() =>
+  TRANSCRIPTION_LITE && props.configData.translation?.api_key_configured
+  && local.baseUrl.trim() === props.configData.translation?.base_url
+);
+
 const applyFromProps = () => {
   const cfg = props.configData || {};
   const translation = cfg.translation || {};
@@ -199,6 +206,7 @@ const applyFromProps = () => {
   local.baseUrl = translation.base_url || "";
   local.model = translation.model || "";
   local.apiKey = translation.api_key || "";
+  local.clearApiKey = false;
   local.prompt = cleanPrompt(translation.prompt);
   local.fallbackMode = translation.fallback_mode || "model_full_text";
 };
@@ -212,15 +220,19 @@ watch(
 );
 
 const save = async () => {
-  await props.onSave({
-    translation: {
-      provider: "openai_compatible",
-      base_url: String(local.baseUrl || "").trim(),
-      model: String(local.model || "").trim(),
-      api_key: String(local.apiKey || "").trim(),
-      prompt: cleanPrompt(local.prompt),
-      fallback_mode: String(local.fallbackMode || "model_full_text").trim().toLowerCase(),
-    },
-  });
+  const apiKey = local.apiKey.trim();
+  const translation = {
+    provider: "openai_compatible",
+    base_url: local.baseUrl.trim(),
+    model: local.model.trim(),
+    prompt: cleanPrompt(local.prompt),
+    fallback_mode: local.fallbackMode,
+  };
+  if (local.clearApiKey && keepStoredKey.value) {
+    translation.api_key = "";
+  } else if (apiKey || !keepStoredKey.value) {
+    translation.api_key = apiKey;
+  }
+  await props.onSave({ translation });
 };
 </script>

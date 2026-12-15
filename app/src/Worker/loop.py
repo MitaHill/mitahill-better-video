@@ -21,8 +21,39 @@ TASK_PROCESS_COMPLETION_GRACE_SECONDS = 5
 _active_process = None
 
 
+def _resolve_task_input_paths(task_id: str, params: dict, video_info: dict, output_root: Path, upload_root: Path):
+    """收集任务对应的所有输入源文件路径，兼容单文件与多文件列表。"""
+    paths = []
+    for key in ("video_files", "media_files"):
+        items = params.get(key)
+        if isinstance(items, list):
+            for item in items:
+                if isinstance(item, dict) and item.get("upload_path"):
+                    paths.append(Path(item["upload_path"]))
+                elif isinstance(item, str) and item.strip():
+                    paths.append(Path(item))
+    if paths:
+        return paths
+
+    upload_path = params.get("upload_path") or video_info.get("upload_path")
+    if upload_path:
+        return [Path(upload_path)]
+
+    filename = params.get("filename") or video_info.get("filename")
+    if filename:
+        run_dir = output_root / f"run_{task_id}"
+        primary = run_dir / filename
+        if primary.exists():
+            return [primary]
+        candidate = upload_root / f"run_{task_id}" / filename
+        if candidate.exists():
+            return [candidate]
+        return [primary]
+    return []
+
+
 def recover_tasks():
-    """Check for interrupted tasks on startup and reset or delete them."""
+    """Check for interrupted tasks on startup and reset or fail them."""
     logger.info("Scanning for interrupted tasks during startup...")
     tasks = db.get_unfinished_tasks()
     output_root = Path("/workspace/storage/output")
@@ -31,42 +62,39 @@ def recover_tasks():
     for task in tasks:
         task_id = task["task_id"]
         try:
-            params = json.loads(task["task_params"])
+            params = json.loads(task["task_params"] or "{}")
             video_info = json.loads(task.get("video_info") or "{}")
-            filename = params.get("filename")
-            run_dir = output_root / f"run_{task_id}"
-            upload_path = params.get("upload_path")
-            if upload_path:
-                input_path = Path(upload_path)
-            else:
-                input_path = Path(video_info.get("upload_path") or (run_dir / filename))
-            if not input_path.exists():
-                candidate = upload_root / f"run_{task_id}" / filename
-                if candidate.exists():
-                    input_path = candidate
-
-            if input_path.exists():
-                logger.info("Task Recovery: Task %s has source file. Resetting to PENDING.", task_id)
+            input_paths = _resolve_task_input_paths(task_id, params, video_info, output_root, upload_root)
+            if not input_paths:
+                raise FileNotFoundError("Source file path missing from task metadata")
+            missing = [path for path in input_paths if not path.exists()]
+            if not missing:
+                logger.info("Task Recovery: Task %s has source file(s). Resetting to PENDING.", task_id)
                 db.update_task_status(task_id, "PENDING", 0, "Recovered from system restart.")
             else:
-                logger.warning("Task Recovery: Task %s source missing at %s.", task_id, input_path)
-                raise FileNotFoundError(f"Source file missing: {input_path}")
+                logger.warning("Task Recovery: Task %s source missing at %s.", task_id, missing[0])
+                raise FileNotFoundError(f"Source file missing: {missing[0]}")
         except Exception as exc:
             logger.error("Failed to recover task %s: %s", task_id, exc)
             if task.get("chain_step") is not None:
                 # 保留链指针，让 recover_chains 将失败传给所有后继。
                 db.update_task_status(task_id, "FAILED", message=f"Recovery failed: {exc}")
             else:
-                db.delete_task(task_id)
+                db.update_task_status(task_id, "FAILED", message=f"Recovery failed: {exc}")
 
 
 def _terminate_process(process, task_id: str, reason: str):
-    if process is None or process.poll() is not None:
+    if process is None:
         return
-    logger.warning("Stopping task process %s for task %s: %s", process.pid, task_id, reason)
+    already_exited = process.poll() is not None
+    if not already_exited:
+        logger.warning("Stopping task process %s for task %s: %s", process.pid, task_id, reason)
+    # 即使任务主进程已退出，也清理整个进程组，防止遗留 ffmpeg / whisper-cli 等子进程继续占用资源。
     try:
         os.killpg(process.pid, signal.SIGKILL)
-    except ProcessLookupError:
+    except (ProcessLookupError, PermissionError):
+        pass
+    if already_exited:
         return
     try:
         process.wait(timeout=5)
@@ -113,6 +141,7 @@ def _run_task_process(task_id: str):
         _mark_task_failed(task_id, f"Failed to start task process: {exc}")
         return
     logger.info("Task %s started in process %s.", task_id, _active_process.pid)
+    skip_cleanup = False
     try:
         while True:
             returncode = _active_process.poll()
@@ -124,6 +153,7 @@ def _run_task_process(task_id: str):
                 return
             if status == "FAILED":
                 _terminate_process(_active_process, task_id, "task status is FAILED")
+                skip_cleanup = True
                 return
             if status == "COMPLETED":
                 # Let the task process publish its completion event and finish cleanup
@@ -138,12 +168,15 @@ def _run_task_process(task_id: str):
                         )
                     else:
                         logger.info("Task %s completed and process %s exited", task_id, _active_process.pid)
+                    skip_cleanup = True
                 except subprocess.TimeoutExpired:
                     _terminate_process(_active_process, task_id, "completion cleanup timed out")
+                    skip_cleanup = True
                 return
             time.sleep(TASK_PROCESS_POLL_SECONDS)
     finally:
-        _terminate_process(_active_process, task_id, "Worker cleanup")
+        if not skip_cleanup:
+            _terminate_process(_active_process, task_id, "Worker cleanup")
         _active_process = None
 
 
@@ -177,7 +210,10 @@ def worker_loop():
             _run_task_process(task["task_id"])
             # 放在这里而不是 _run_task_process 的完成分支里：进程异常退出被标成
             # FAILED 的路径也要走一次推进，否则下游会一直停在 WAITING。
-            advance_chain(task["task_id"])
+            try:
+                advance_chain(task["task_id"])
+            except Exception as exc:
+                logger.error("Failed to advance chain after task %s: %s", task["task_id"], exc, exc_info=True)
         else:
             time.sleep(2)
 

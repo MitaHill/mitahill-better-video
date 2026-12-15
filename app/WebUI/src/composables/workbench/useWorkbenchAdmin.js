@@ -1,5 +1,8 @@
 import { reactive } from "vue";
+import { TRANSCRIPTION_LITE } from "../../constants/edition";
 import { useAdminSession } from "./useAdminSession";
+
+const warmupDevice = TRANSCRIPTION_LITE ? "RKNN NPU" : "GPU";
 
 export const useWorkbenchAdmin = ({ parseJsonSafe }) => {
   const {
@@ -77,6 +80,9 @@ export const useWorkbenchAdmin = ({ parseJsonSafe }) => {
     modelTestError: "",
     modelTestResult: null,
     modelTestSteps: [],
+    loadingHardwareTest: false,
+    hardwareTestError: "",
+    hardwareTestResult: null,
     loadingTranslationTest: false,
     translationTestError: "",
     translationTestResult: null,
@@ -638,7 +644,7 @@ export const useWorkbenchAdmin = ({ parseJsonSafe }) => {
     },
     {
       key: "warmup",
-      label: "GPU 热身识别 5 秒静音音频",
+      label: `${warmupDevice} 热身识别 5 秒静音音频`,
       status: "pending",
       message: "等待执行",
       details: null,
@@ -670,7 +676,7 @@ export const useWorkbenchAdmin = ({ parseJsonSafe }) => {
       return payload.ok ? "必要文件检查通过" : "必要文件检查失败";
     }
     if (stepName === "warmup") {
-      return payload.ok ? "GPU 热身成功" : "GPU 热身失败";
+      return `${warmupDevice} 热身${payload.ok ? "成功" : "失败"}`;
     }
     return payload.ok ? "通过" : "失败";
   };
@@ -734,17 +740,37 @@ export const useWorkbenchAdmin = ({ parseJsonSafe }) => {
         throw new Error(fileRes.payload.error || "必要文件检查失败");
       }
 
-      _updateModelTestStep("warmup", { status: "running", message: "正在进行 GPU 热身识别..." });
+      _updateModelTestStep("warmup", { status: "running", message: `正在进行 ${warmupDevice} 热身识别...` });
       const warmupRes = await _requestTranscriptionModelTest("warmup", target);
       _applyModelTestPayload(warmupRes.payload);
       debugTools.modelTestResult = warmupRes.payload;
       if (!warmupRes.ok || !warmupRes.payload.ok) {
-        throw new Error(warmupRes.payload.error || "GPU 热身失败");
+        throw new Error(warmupRes.payload.error || `${warmupDevice} 热身失败`);
       }
     } catch (error) {
       debugTools.modelTestError = error.message;
     } finally {
       debugTools.loadingModelTest = false;
+    }
+  };
+
+  const testRknnHardware = async () => {
+    if (!auth.token) return;
+    debugTools.loadingHardwareTest = true;
+    debugTools.hardwareTestError = "";
+    debugTools.hardwareTestResult = null;
+    try {
+      const res = await fetch("/api/admin/debug/test-rknn-hardware", {
+        method: "POST",
+        headers: _authHeaders(),
+      });
+      const payload = await parseJsonSafe(res);
+      if (!payload.rknn) throw new Error(payload.error || "硬件自检请求失败");
+      debugTools.hardwareTestResult = payload;
+    } catch (error) {
+      debugTools.hardwareTestError = error.message;
+    } finally {
+      debugTools.loadingHardwareTest = false;
     }
   };
 
@@ -853,6 +879,7 @@ export const useWorkbenchAdmin = ({ parseJsonSafe }) => {
     cancelModelDownloadJob,
     deleteModelDownloadJob,
     testTranscriptionModel,
+    testRknnHardware,
     testTranslationProvider,
     testElevenLabs,
     fetchAdminLogs,

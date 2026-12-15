@@ -146,20 +146,18 @@ export const useWorkbenchController = () => {
     initCategoryRouting();
     fetchTranscriptionRuntimeConfig();
     fetchRecommendations();
-    if (!TRANSCRIPTION_LITE) {
-      if (!convertForm.watermarkTimeline.length) {
-        addWatermarkSegment();
-      }
-      if (!chain.chainSteps.length) {
-        chain.addStep("enhance");
-      }
+    if (!TRANSCRIPTION_LITE && !convertForm.watermarkTimeline.length) {
+      addWatermarkSegment();
+    }
+    if (!chain.chainSteps.length) {
+      chain.addStep("enhance");
     }
     fetchConstraints();
     initRealtime();
   });
 
   watch(activeCategory, (category) => {
-    if (TRANSCRIPTION_LITE && category === "transcribe") fetchTranscriptionRuntimeConfig();
+    if (TRANSCRIPTION_LITE && ["transcribe", "chain"].includes(category)) fetchTranscriptionRuntimeConfig();
   });
 
   onUnmounted(() => {

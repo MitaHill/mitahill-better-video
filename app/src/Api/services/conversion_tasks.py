@@ -5,7 +5,7 @@ import math
 from app.src.Database import core as db
 from app.src.Utils.http import ffprobe_info, is_filename_safe, secure_filename
 
-from .uploads import classify_media, new_task_dirs, save_upload_to_disk, save_uploaded_files
+from .uploads import classify_media, cleanup_task_dirs, new_task_dirs, save_upload_to_disk, save_uploaded_files
 
 
 def _collect_conversion_uploads(req):
@@ -70,37 +70,43 @@ def create_conversion_task(
         return None, "原文件修改日期无效"
 
     task_id, run_dir, upload_dir = new_task_dirs(output_root, upload_root)
-    media_dir = upload_dir / "media"
-    media_dir.mkdir(parents=True, exist_ok=True)
+    committed = False
+    try:
+        media_dir = upload_dir / "media"
+        media_dir.mkdir(parents=True, exist_ok=True)
 
-    saved, err = save_uploaded_files(media_files, media_dir)
-    if err:
-        return None, err
-    if not saved:
-        return None, "no valid media files"
-    videos, audios, unknown = classify_media(saved)
-    if unknown:
-        return None, f"unsupported media files: {', '.join(item['filename'] for item in unknown)}"
-    if audios:
-        return None, "audio-only files are not supported for conversion"
-    if not videos:
-        return None, "at least one valid video file is required"
+        saved, err = save_uploaded_files(media_files, media_dir)
+        if err:
+            return None, err
+        if not saved:
+            return None, "no valid media files"
+        videos, audios, unknown = classify_media(saved)
+        if unknown:
+            return None, f"unsupported media files: {', '.join(item['filename'] for item in unknown)}"
+        if audios:
+            return None, "audio-only files are not supported for conversion"
+        if not videos:
+            return None, "at least one valid video file is required"
 
-    watermark_images, err = _save_watermark_images(req, upload_dir)
-    if err:
-        return None, err
+        watermark_images, err = _save_watermark_images(req, upload_dir)
+        if err:
+            return None, err
 
-    params["video_files"] = videos
-    params["watermark_images"] = watermark_images
+        params["video_files"] = videos
+        params["watermark_images"] = watermark_images
 
-    first_video = Path(videos[0]["upload_path"])
-    first_info = ffprobe_info(first_video)
-    video_info = {
-        "filename": videos[0]["filename"],
-        "upload_path": videos[0]["upload_path"],
-        "size_mb": videos[0]["size_mb"],
-        "video_count": len(videos),
-        **first_info,
-    }
-    db.create_task(task_id, client_ip, params, video_info, task_category="convert")
-    return task_id, None
+        first_video = Path(videos[0]["upload_path"])
+        first_info = ffprobe_info(first_video)
+        video_info = {
+            "filename": videos[0]["filename"],
+            "upload_path": videos[0]["upload_path"],
+            "size_mb": videos[0]["size_mb"],
+            "video_count": len(videos),
+            **first_info,
+        }
+        db.create_task(task_id, client_ip, params, video_info, task_category="convert")
+        committed = True
+        return task_id, None
+    finally:
+        if not committed:
+            cleanup_task_dirs(run_dir, upload_dir)

@@ -298,48 +298,60 @@ def update_task_status(task_id, status, progress=None, message=None):
     logger.debug(f"Updating Task {task_id}: {status} ({progress}%) - {message}")
     conn = get_connection()
     c = conn.cursor()
-    c.execute(
-        "SELECT cancel_requested, COALESCE(cancel_reason, '') FROM task_control WHERE task_id = ?",
-        (task_id,),
-    )
-    ctrl = c.fetchone()
-    cancel_requested = bool(ctrl[0]) if ctrl else False
-    cancel_reason = str(ctrl[1]).strip() if ctrl else ""
-    normalized_status = str(status or "").strip().upper()
-    if cancel_requested:
-        if normalized_status != "FAILED":
-            status = "FAILED"
-        message = cancel_reason or "已取消（管理员操作）"
-        progress = None
-    updates = ["status = ?", "updated_at = ?"]
-    params = [status, datetime.datetime.now()]
-    if progress is not None:
-        updates.append("progress = ?")
-        params.append(progress)
-    if message is not None:
-        updates.append("message = ?")
-        params.append(message)
-    params.append(task_id)
-    
-    sql = f"UPDATE task_queue SET {', '.join(updates)} WHERE task_id = ?"
-    c.execute(sql, params)
-    conn.commit()
-    conn.close()
+    try:
+        c.execute("BEGIN IMMEDIATE")
+        c.execute(
+            "SELECT cancel_requested, COALESCE(cancel_reason, '') FROM task_control WHERE task_id = ?",
+            (task_id,),
+        )
+        ctrl = c.fetchone()
+        cancel_requested = bool(ctrl[0]) if ctrl else False
+        cancel_reason = str(ctrl[1]).strip() if ctrl else ""
+        normalized_status = str(status or "").strip().upper()
+        if cancel_requested:
+            if normalized_status != "FAILED":
+                status = "FAILED"
+            message = cancel_reason or "已取消（管理员操作）"
+            progress = None
+        updates = ["status = ?", "updated_at = ?"]
+        params = [status, datetime.datetime.now()]
+        if progress is not None:
+            updates.append("progress = ?")
+            params.append(progress)
+        if message is not None:
+            updates.append("message = ?")
+            params.append(message)
+        params.append(task_id)
+
+        sql = f"UPDATE task_queue SET {', '.join(updates)} WHERE task_id = ?"
+        c.execute(sql, params)
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
 
 def update_task_result(task_id, result_path):
     conn = get_connection()
     c = conn.cursor()
-    c.execute("SELECT cancel_requested FROM task_control WHERE task_id = ?", (task_id,))
-    row = c.fetchone()
-    if row and int(row[0] or 0) == 1:
+    try:
+        c.execute("BEGIN IMMEDIATE")
+        c.execute("SELECT cancel_requested FROM task_control WHERE task_id = ?", (task_id,))
+        row = c.fetchone()
+        if row and int(row[0] or 0) == 1:
+            conn.rollback()
+            return
+        c.execute(
+            "UPDATE task_queue SET result_path = ?, updated_at = ? WHERE task_id = ?",
+            (str(result_path), datetime.datetime.now(), task_id),
+        )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
         conn.close()
-        return
-    c.execute(
-        "UPDATE task_queue SET result_path = ?, updated_at = ? WHERE task_id = ?",
-        (str(result_path), datetime.datetime.now(), task_id),
-    )
-    conn.commit()
-    conn.close()
 
 
 def update_task_params(task_id, task_params):
@@ -373,14 +385,6 @@ def delete_task(task_id):
     result_paths = []
     if task and task.get("result_path"):
         result_paths.append(Path(task["result_path"]))
-    if task and task.get('task_params'):
-        try:
-            params = json.loads(task['task_params'])
-            filename = params.get("filename")
-            if filename:
-                output_root = Path("/workspace/storage/output")
-                result_paths.extend(output_root.glob(f"sr_{Path(filename).stem}.*"))
-        except: pass
 
     conn = get_connection()
     c = conn.cursor()
@@ -389,6 +393,12 @@ def delete_task(task_id):
     c.execute("DELETE FROM segment_progress WHERE task_id = ?", (task_id,))
     c.execute("DELETE FROM task_control WHERE task_id = ?", (task_id,))
     c.execute("DELETE FROM task_batch_items WHERE task_id = ?", (task_id,))
+    c.execute(
+        """DELETE FROM task_batches
+           WHERE NOT EXISTS (
+               SELECT 1 FROM task_batch_items bi WHERE bi.batch_id = task_batches.batch_id
+           )"""
+    )
     conn.commit()
     conn.close()
     
@@ -428,6 +438,12 @@ def delete_tasks(task_ids):
         tasks.extend(dict(row) for row in c.fetchall())
         for table in ("task_queue", "task_progress", "segment_progress", "task_control", "task_batch_items"):
             c.execute(f"DELETE FROM {table} WHERE task_id IN ({placeholders})", chunk)
+    c.execute(
+        """DELETE FROM task_batches
+           WHERE NOT EXISTS (
+               SELECT 1 FROM task_batch_items bi WHERE bi.batch_id = task_batches.batch_id
+           )"""
+    )
     conn.commit()
     conn.close()
 
@@ -439,14 +455,6 @@ def delete_tasks(task_ids):
         task_id = task.get("task_id")
         if task.get("result_path"):
             result_paths.append(Path(task["result_path"]))
-        if task.get("task_params"):
-            try:
-                params = json.loads(task["task_params"])
-                filename = params.get("filename")
-                if filename:
-                    result_paths.extend(output_root.glob(f"sr_{Path(filename).stem}.*"))
-            except Exception:
-                pass
         for root in (output_root, upload_root):
             run_dir = root / f"run_{task_id}"
             if run_dir.exists():
@@ -465,7 +473,15 @@ def get_next_task_atomic():
     c = conn.cursor()
     try:
         c.execute("BEGIN IMMEDIATE")
-        c.execute("SELECT * FROM task_queue WHERE status = 'PENDING' ORDER BY created_at ASC LIMIT 1")
+        c.execute(
+            """SELECT tq.*
+               FROM task_queue tq
+               LEFT JOIN task_control tc ON tc.task_id = tq.task_id
+               WHERE tq.status = 'PENDING'
+                 AND COALESCE(tc.cancel_requested, 0) = 0
+               ORDER BY tq.created_at ASC
+               LIMIT 1"""
+        )
         row = c.fetchone()
         if row:
             task_id = row['task_id']
@@ -505,6 +521,17 @@ def cleanup_old_tasks(hours_ttl):
         logger.info(f"Starting cleanup of {len(rows)} tasks...")
         for row in rows:
             delete_task(row[0])
+
+    conn = get_connection()
+    c = conn.cursor()
+    c.execute(
+        """DELETE FROM task_batches
+           WHERE NOT EXISTS (
+               SELECT 1 FROM task_batch_items bi WHERE bi.batch_id = task_batches.batch_id
+           )"""
+    )
+    conn.commit()
+    conn.close()
 
 def upsert_task_progress(task_id, total_frames, total_segments):
     conn = get_connection()

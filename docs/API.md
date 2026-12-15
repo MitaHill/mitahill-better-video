@@ -47,7 +47,7 @@
 
 ## POST /api/chains
 
-**Content-Type**：`multipart/form-data`。已有任务链接口保留，前端入口暂时隐藏，详见 [任务链设计](TASK_CHAIN.md)。外部工作流首版使用单任务接口，不依赖任务链。
+**Content-Type**：`multipart/form-data`。前端入口为「任务链」。NanoPi M6 版仅接受增强和转录步骤，转录须放在最后。参数与状态查询见 [任务链设计](TASK_CHAIN.md)。
 
 - `file`：必填，整条链的一个输入文件。
 - `steps`：必填，JSON 数组，每项为 `{"category": "enhance|convert|transcribe", "params": {...}}`；后续输入由后端使用上一步结果填充。
@@ -453,6 +453,10 @@ Request (optional):
 - `mode=files`：执行到必要文件检查即返回
 - `mode=warmup` / `mode=full`：执行完整链路
 - 不传 `backend/model_id` 时，使用管理页当前配置中的目标模型
+
+### POST /api/admin/debug/test-rknn-hardware
+
+NanoPi M6 管理中心使用此接口检查 RKNN NPU 设备、DMA heap、运行库与 RKMPP 硬件编码器。响应包含 `ok`、`rknn` 探测详情、`rkmpp_codecs` 可用编码列表（`h264`、`h265`）和 `errors`。任一项不可用时返回 HTTP `400` 并保留两项的探测结果。
 
 ### POST /api/admin/debug/test-translation-provider
 Header:

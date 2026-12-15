@@ -85,7 +85,15 @@ def admin_cancel_task(task_id: str):
         return jsonify({"error": str(exc)}), 404
     except Exception as exc:
         return jsonify({"error": str(exc)}), 400
-    return jsonify({"ok": True, "task": task})
+    safe_task = {
+        "task_id": task.get("task_id"),
+        "task_category": task.get("task_category"),
+        "status": task.get("status"),
+        "progress": task.get("progress"),
+        "message": task.get("message"),
+        "updated_at": task.get("updated_at"),
+    } if isinstance(task, dict) else task
+    return jsonify({"ok": True, "task": safe_task})
 
 
 @bp.post("/api/admin/batches/<batch_id>/cancel")

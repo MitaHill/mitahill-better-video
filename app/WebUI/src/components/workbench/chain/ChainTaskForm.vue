@@ -37,7 +37,7 @@
         type="button"
         class="secondary"
         :disabled="chain.chainSteps.length >= maxSteps"
-        @click="chain.addStep('enhance')"
+        @click="chain.addStep()"
       >
         添加步骤
       </button>

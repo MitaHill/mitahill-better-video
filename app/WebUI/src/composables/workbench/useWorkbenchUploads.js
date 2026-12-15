@@ -12,7 +12,22 @@ const probeMedia = async (file, parseJsonSafe) => {
 };
 
 const VIDEO_EXTS = new Set(["mp4", "mov", "mkv", "avi", "webm", "m4v", "ts", "mpg", "mpeg", "flv", "wmv"]);
+const AUDIO_EXTS = new Set(["mp3", "wav", "m4a", "aac", "flac", "ogg", "opus", "wma"]);
 const IMAGE_EXTS = new Set(["jpg", "jpeg", "png", "webp", "bmp", "tif", "tiff", "gif"]);
+
+const buildLocalMediaInfo = (file) => {
+  const mime = String(file?.type || "").toLowerCase();
+  const name = String(file?.name || "");
+  const ext = name.includes(".") ? name.split(".").pop().toLowerCase() : "";
+  const isAudioOnly = mime.startsWith("audio/") || (!mime.startsWith("video/") && AUDIO_EXTS.has(ext));
+  const isVideo = mime.startsWith("video/") || VIDEO_EXTS.has(ext);
+  return {
+    filename: name,
+    size_mb: Number(((file?.size || 0) / (1024 * 1024)).toFixed(2)),
+    has_audio: isAudioOnly || isVideo,
+    has_video: isVideo && !isAudioOnly,
+  };
+};
 
 const detectEnhanceFileKind = (file) => {
   const mime = String(file?.type || "").toLowerCase();
@@ -104,10 +119,13 @@ export const useWorkbenchUploads = ({
     }
   };
 
+  let transcribeProbeSeq = 0;
+
   const onTranscribeMediaChange = async (event) => {
     submitError.value = "";
     submitWarnings.value = "";
     const files = Array.from(event.target.files || []);
+    const seq = ++transcribeProbeSeq;
     if (files.length && !validateFiles(files)) {
       submitError.value = "转录媒体文件名包含非法字符或过长。";
       transcribeForm.mediaFiles = [];
@@ -120,17 +138,32 @@ export const useWorkbenchUploads = ({
     transcribeForm.mediaFiles = files;
     transcribeForm.mediaInfo = [];
     transcribeMediaInfo.value = [];
+    if (transcribeForm.lowDataTransfer) {
+      // 低数据传输模式下不在选文件阶段把原始视频上传到后端探测，仅记录本地基础信息。
+      const localInfos = files.map(buildLocalMediaInfo);
+      transcribeMediaInfo.value = localInfos;
+      transcribeForm.mediaInfo = [...localInfos];
+      if (typeof enforceCategory === "function") {
+        enforceCategory("transcribe");
+      }
+      event.target.value = "";
+      return;
+    }
+
     const probeErrors = [];
     for (const file of files) {
       try {
         const info = await probeMedia(file, parseJsonSafe);
+        if (seq !== transcribeProbeSeq) return;
         transcribeMediaInfo.value.push(info);
         transcribeForm.mediaInfo.push(info);
       } catch (error) {
+        if (seq !== transcribeProbeSeq) return;
         transcribeForm.mediaInfo.push(null);
         probeErrors.push(`${file.name}: ${error.message}`);
       }
     }
+    if (seq !== transcribeProbeSeq) return;
     if (probeErrors.length) {
       submitWarnings.value = `以下转录文件探测失败：${probeErrors.join("；")}`;
     }

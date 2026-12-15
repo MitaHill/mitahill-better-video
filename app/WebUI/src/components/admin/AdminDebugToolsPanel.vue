@@ -3,16 +3,16 @@
     <h2>测试</h2>
 
     <div class="inline-grid two" style="margin-top: 10px;">
-      <div v-if="!TRANSCRIPTION_LITE" class="param-section">
+      <div class="param-section">
         <div class="param-title">转录模型</div>
-        <p class="notice" style="margin-bottom: 10px;">步骤：目标解析 -> 必要文件检查 -> GPU 热身识别 5 秒静音音频</p>
+        <p class="notice" style="margin-bottom: 10px;">检查模型文件后，使用 {{ TRANSCRIPTION_LITE ? "RKNN NPU" : "GPU" }} 热身识别 5 秒静音音频。</p>
         <div class="field compact" style="margin-bottom: 10px;">
           <label>测试目标模型 ID</label>
           <input
             v-model="selectedModelId"
             list="admin-debug-transcription-models"
             :disabled="loadingModel"
-            placeholder="例如: small / medium / large-v3"
+            :placeholder="TRANSCRIPTION_LITE ? '例如 large-v3-turbo-q5_0' : '例如 small / medium / large-v3'"
           />
           <datalist id="admin-debug-transcription-models">
             <option v-for="model in modelTargetOptions" :key="model" :value="model" />
@@ -58,7 +58,7 @@
               <span>设备</span>
               <strong>{{ modelResultSummary.device }}</strong>
             </div>
-            <div class="debug-kv" v-if="modelResultSummary.fp16">
+            <div class="debug-kv" v-if="!TRANSCRIPTION_LITE && modelResultSummary.fp16">
               <span>FP16</span>
               <strong>{{ modelResultSummary.fp16 }}</strong>
             </div>
@@ -170,6 +170,26 @@
           <pre class="mono" style="margin-top: 8px; white-space: pre-wrap;">{{ stringify(translationResult) }}</pre>
         </details>
       </div>
+
+      <div v-if="TRANSCRIPTION_LITE" class="param-section">
+        <div class="param-title">RKNN / RKMPP 硬件自检</div>
+        <p class="notice">检查 NPU 设备与运行库，以及可用的 RKMPP 硬件编码器。</p>
+        <button type="button" :disabled="loadingHardware" @click="onTestHardware">
+          {{ loadingHardware ? "自检中..." : "开始自检" }}
+        </button>
+        <div v-if="hardwareResult?.rknn" class="debug-result-card">
+          <p class="notice">RKNN NPU {{ hardwareResult.rknn.ok ? "通过" : "失败" }}</p>
+          <p class="notice">RKMPP 可用编码 {{ (hardwareResult.rkmpp_codecs || []).join("、") || "无" }}</p>
+          <ul v-if="hardwareResult.errors?.length">
+            <li v-for="error in hardwareResult.errors" :key="error">{{ error }}</li>
+          </ul>
+          <details class="raw-details">
+            <summary>查看探测详情</summary>
+            <pre class="mono" style="white-space: pre-wrap;">{{ stringify(hardwareResult) }}</pre>
+          </details>
+        </div>
+        <p v-if="hardwareError" class="notice" style="color: var(--accent-2);">{{ hardwareError }}</p>
+      </div>
     </div>
   </div>
 </template>
@@ -219,6 +239,10 @@ const props = defineProps({
     type: Function,
     required: true,
   },
+  loadingHardware: Boolean,
+  hardwareError: String,
+  hardwareResult: Object,
+  onTestHardware: Function,
 });
 
 const selectedModelId = ref("");

@@ -48,6 +48,8 @@ def process_enhancement_task(task):
         video_info = json.loads(task.get('video_info') or "{}")
         output_root = Path("/workspace/storage/output")
         run_dir = output_root / f"run_{task_id}"
+        results_dir = run_dir / "results"
+        results_dir.mkdir(parents=True, exist_ok=True)
         weights_dir = Path("/workspace/app/models/video")
         logger.info("Task %s started (%s)", task_id, params.get("input_type"))
         
@@ -184,7 +186,7 @@ def process_enhancement_task(task):
                         "ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(concat_list),
                         *build_rkmpp_encode_args(output_codec, crf),
                         "-c:a", "copy",
-                        str(output_root / out_name),
+                        str(results_dir / out_name),
                     ]
                     run_ffmpeg(rkmpp_cmd)
                 else:
@@ -193,12 +195,12 @@ def process_enhancement_task(task):
                         "ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(concat_list),
                         "-c:v", get_video_encoder(output_codec, prefer_gpu=True), "-preset", "p4", "-rc:v", "vbr",
                         "-cq:v", str(crf), "-b:v", "0", "-pix_fmt", "yuv420p", "-c:a", "copy",
-                        str(output_root / out_name)
+                        str(results_dir / out_name)
                     ]
                     fallback_cmd = [
                         "ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(concat_list),
                         "-c:v", get_video_encoder(output_codec, prefer_gpu=False), "-crf", str(crf), "-pix_fmt", "yuv420p", "-c:a", "copy",
-                        str(output_root / out_name)
+                        str(results_dir / out_name)
                     ]
                     if config.FFMPEG_USE_GPU:
                         run_ffmpeg(nvenc_cmd, fallback_args=fallback_cmd)
@@ -215,7 +217,7 @@ def process_enhancement_task(task):
                 segment_progress = db.get_segment_progress(task_id, segment_key)
                 last_done = (segment_progress or {}).get("last_done_frame") or 0
                 resume_frame = max(1, last_done - 2) if last_done else 1
-                output_path = output_root / out_name
+                output_path = results_dir / out_name
                 if not (output_path.exists() and last_done >= total_frames and total_frames > 0):
                     process_video_with_model(
                         input_path,
@@ -241,13 +243,13 @@ def process_enhancement_task(task):
             output, _ = upsampler.enhance(np.array(img)[:,:,::-1], outscale=params['upscale'])
             out_img = Image.fromarray(output[:,:,::-1])
             out_name = f"sr_{input_path.stem}.png"
-            out_img.save(output_root / out_name)
+            out_img.save(results_dir / out_name)
             img.save(run_dir / "preview_original.jpg")
             out_img.save(run_dir / "preview_upscaled.jpg")
             set_preview_from_path(task_id, "original", run_dir / "preview_original.jpg", 1)
             set_preview_from_path(task_id, "upscaled", run_dir / "preview_upscaled.jpg", 1)
 
-        db.update_task_result(task_id, output_root / out_name)
+        db.update_task_result(task_id, results_dir / out_name)
         db.update_task_status(task_id, "COMPLETED", 100, f"Completed: {out_name}")
         send_event(
             {

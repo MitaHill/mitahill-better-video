@@ -1,3 +1,4 @@
+import shutil
 from pathlib import Path
 
 from app.src.Database import core as db
@@ -42,6 +43,16 @@ def new_task_dirs(output_root, upload_root, reserved_task_id=None):
     upload_dir = upload_root / f"run_{task_id}"
     upload_dir.mkdir(parents=True, exist_ok=True)
     return task_id, run_dir, upload_dir
+
+
+def cleanup_task_dirs(*dirs):
+    """回滚尚未入库的临时任务目录，避免失败上传泄漏磁盘和任务号。"""
+    for directory in dirs:
+        if directory is None:
+            continue
+        path = Path(directory)
+        if path.exists():
+            shutil.rmtree(path, ignore_errors=True)
 
 
 def save_upload_to_disk(upload, path):

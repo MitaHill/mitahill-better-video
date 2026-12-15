@@ -62,20 +62,21 @@ def create_enhance_task(
         "source_video_codec": video_info.get("video_codec"),
     }
 
-    db.create_task(task_id, client_ip, task_params, video_info, task_category="enhance")
-
+    reject_reason = None
     if input_type == "Image" and image_error:
-        db.update_task_status(task_id, "FAILED", progress=0, message=image_error)
-        return task_id, image_error
-
-    if input_type == "Video":
+        reject_reason = image_error
+    elif input_type == "Video":
         video_codec = (video_info.get("video_codec") or "").lower()
         allowed_video = {"h264", "hevc", "h265", "mpeg2video"}
         if not video_codec or video_codec not in allowed_video:
             reject_reason = "仅支持 H.264/H.265/MPEG2 视频编码。"
-            db.update_task_status(task_id, "FAILED", progress=0, message=reject_reason)
-            return task_id, reject_reason
 
+    if reject_reason:
+        db.create_task(task_id, client_ip, task_params, video_info, task_category="enhance", status="FAILED")
+        db.update_task_status(task_id, "FAILED", progress=0, message=reject_reason)
+        return task_id, reject_reason
+
+    db.create_task(task_id, client_ip, task_params, video_info, task_category="enhance")
     return task_id, None
 
 
@@ -88,12 +89,23 @@ def find_result_file(task, output_root):
 
     import json
 
+    run_results = output_root / f"run_{task['task_id']}" / "results"
+    if run_results.is_dir():
+        zipped = sorted(path for path in run_results.glob("*.zip") if path.is_file())
+        if zipped:
+            return zipped[0]
+        files = sorted(path for path in run_results.iterdir() if path.is_file())
+        if files:
+            return files[0]
+
     params = json.loads(task.get("task_params", "{}"))
     filename = params.get("filename")
     if not filename:
-        run_results = output_root / f"run_{task['task_id']}" / "results"
-        zipped = sorted(path for path in run_results.glob("*.zip") if path.is_file())
-        return zipped[0] if zipped else None
+        return None
+    # 兼容历史版本直接落在 output_root 的单文件结果，避免使用通配符跨任务误匹配。
     stem = Path(filename).stem
-    results = [path for path in output_root.glob(f"sr_{stem}.*") if path.is_file()]
-    return results[0] if results else None
+    for ext in (".mp4", ".png"):
+        candidate = output_root / f"sr_{stem}{ext}"
+        if candidate.is_file():
+            return candidate
+    return None

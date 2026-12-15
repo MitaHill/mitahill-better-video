@@ -155,9 +155,19 @@ export const useWorkbenchStatus = ({ parseJsonSafe }) => {
   const statusClass = computed(() => resolveStatusClass(status.value));
   const progressDetails = computed(() => buildProgressDetails());
 
-  const swapPreview = (kind, url) => {
+  let fetchRequestSeq = 0;
+  let previewSeq = { original: 0, upscaled: 0 };
+
+  const swapPreview = (kind, url, expectedTaskId = "") => {
+    const taskId = expectedTaskId || String(status.value?.task_id || statusQuery.value || "");
+    const seq = (previewSeq[kind] || 0) + 1;
+    previewSeq[kind] = seq;
     const img = new Image();
     img.onload = () => {
+      const currentTaskId = String(status.value?.task_id || statusQuery.value || "");
+      if (previewSeq[kind] !== seq || (taskId && currentTaskId !== taskId)) {
+        return;
+      }
       if (kind === "original") {
         preview.original = url;
         preview.originalKey += 1;
@@ -169,61 +179,72 @@ export const useWorkbenchStatus = ({ parseJsonSafe }) => {
     img.src = url;
   };
 
-  const joinRoom = () => {
-    if (socket && statusQuery.value) {
-      socket.emit("join", { task_id: statusQuery.value });
+  const joinRoom = (taskId = statusQuery.value) => {
+    if (socket && taskId) {
+      socket.emit("join", { task_id: taskId });
     }
   };
 
   const fetchStatus = async () => {
     statusError.value = "";
-    if (!statusQuery.value) {
+    const targetId = statusQuery.value;
+    if (!targetId) {
       statusError.value = "请输入 4 位数字任务 ID。";
       return;
     }
-    if (statusQuery.value.length !== 4) {
+    if (targetId.length !== 4) {
       statusError.value = "任务 ID 必须是 4 位数字。";
       return;
     }
 
+    const reqSeq = ++fetchRequestSeq;
     try {
-      const endpoint = isBatchId(statusQuery.value) ? `/api/batches/${statusQuery.value}` : `/api/tasks/${statusQuery.value}`;
+      const endpoint = isBatchId(targetId) ? `/api/batches/${targetId}` : `/api/tasks/${targetId}`;
       const res = await fetch(endpoint);
+      if (reqSeq !== fetchRequestSeq) return;
       if (!res.ok) {
         const err = await parseJsonSafe(res);
+        if (reqSeq !== fetchRequestSeq) return;
         if (res.status === 404 || err.error_code === "task_not_found" || err.error_code === "batch_not_found") {
           throw new Error(err.hint || "没有找到这个任务。请确认 4 位任务 ID 是否正确，或该任务已经被系统清理。");
         }
         throw new Error(err.error || "查询任务状态失败，请稍后重试。");
       }
 
-      status.value = await parseJsonSafe(res);
-      if (lastPreviewId.value !== statusQuery.value) {
+      const payload = await parseJsonSafe(res);
+      if (reqSeq !== fetchRequestSeq) return;
+      status.value = payload;
+      if (lastPreviewId.value !== targetId) {
         preview.original = "";
         preview.upscaled = "";
         preview.originalKey = 0;
         preview.upscaledKey = 0;
-        lastPreviewId.value = statusQuery.value;
+        lastPreviewId.value = targetId;
         lastPreviewFrame.value = 0;
         resetLive();
       }
       syncLiveFromStatus(status.value);
 
-      joinRoom();
+      joinRoom(targetId);
 
       if (isPreviewSupported.value) {
         const ts = Date.now();
-        swapPreview("original", `/api/tasks/${statusQuery.value}/preview/original?ts=${ts}`);
-        swapPreview("upscaled", `/api/tasks/${statusQuery.value}/preview/upscaled?ts=${ts}`);
+        swapPreview("original", `/api/tasks/${targetId}/preview/original?ts=${ts}`, targetId);
+        swapPreview("upscaled", `/api/tasks/${targetId}/preview/upscaled?ts=${ts}`, targetId);
       }
     } catch (error) {
+      if (reqSeq !== fetchRequestSeq) return;
       status.value = null;
       statusError.value = error.message;
     }
   };
 
   const downloadResult = () => {
-    const endpoint = isBatchId(statusQuery.value) ? `/api/batches/${statusQuery.value}/result` : `/api/tasks/${statusQuery.value}/result`;
+    const displayed = status.value;
+    const targetId = String(displayed?.batch_id || displayed?.task_id || statusQuery.value || "").trim();
+    if (!targetId) return;
+    const isBatch = displayed ? Boolean(displayed.is_batch || displayed.batch_id) : isBatchId(targetId);
+    const endpoint = isBatch ? `/api/batches/${targetId}/result` : `/api/tasks/${targetId}/result`;
     window.location.href = endpoint;
   };
 

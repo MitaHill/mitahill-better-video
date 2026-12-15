@@ -120,27 +120,37 @@ def _promote_next(task):
         _fail_downstream(nxt, f"上游步骤失败：{err}")
         return
 
-    params = json.loads(nxt.get("task_params") or "{}")
-    params, video_info = apply_media_input(str(nxt.get("task_category") or "enhance").lower(), params, source)
-    db.update_task_params(next_id, params)
-    db.update_task_video_info(next_id, video_info)
-    # 走 update_task_status 是有意的：链被取消时它会把状态直接写成 FAILED，
-    # 等于自动拦下推进，不需要再判断一次取消标记。
-    db.update_task_status(next_id, "PENDING", 0, "Waiting to start")
-    logger.info("Chain step %s released with input %s", next_id, source)
+    try:
+        params = json.loads(nxt.get("task_params") or "{}")
+        if not isinstance(params, dict):
+            raise ValueError("task_params must be a JSON object")
+        params, video_info = apply_media_input(str(nxt.get("task_category") or "enhance").lower(), params, source)
+        db.update_task_params(next_id, params)
+        db.update_task_video_info(next_id, video_info)
+        # 走 update_task_status 是有意的：链被取消时它会把状态直接写成 FAILED，
+        # 等于自动拦下推进，不需要再判断一次取消标记。
+        db.update_task_status(next_id, "PENDING", 0, "Waiting to start")
+        logger.info("Chain step %s released with input %s", next_id, source)
+    except Exception as exc:
+        logger.error("Chain step %s failed during promotion: %s", next_id, exc, exc_info=True)
+        _fail_step(nxt, f"链步骤推进失败：{exc}")
+        _fail_downstream(nxt, f"上游步骤推进失败：{exc}")
 
 
 def advance_chain(task_id):
     """一步结束后推进整条链。非链任务直接返回，对现有流程零影响。"""
-    task = db.get_task(task_id)
-    if not task or task.get("chain_step") is None:
-        return
-    status = str(task.get("status") or "").upper()
-    step_no = int(task.get("chain_step") or 0) + 1
-    if status == "COMPLETED":
-        _promote_next(task)
-    elif status == "FAILED":
-        _fail_downstream(task, f"上游第 {step_no} 步失败，已跳过")
+    try:
+        task = db.get_task(task_id)
+        if not task or task.get("chain_step") is None:
+            return
+        status = str(task.get("status") or "").upper()
+        step_no = int(task.get("chain_step") or 0) + 1
+        if status == "COMPLETED":
+            _promote_next(task)
+        elif status == "FAILED":
+            _fail_downstream(task, f"上游第 {step_no} 步失败，已跳过")
+    except Exception as exc:
+        logger.error("Unexpected error advancing chain for task %s: %s", task_id, exc, exc_info=True)
 
 
 def recover_chains():
@@ -151,4 +161,7 @@ def recover_chains():
         logger.error("Failed to scan chains during startup: %s", exc)
         return
     for task in pending:
-        advance_chain(task["task_id"])
+        try:
+            advance_chain(task["task_id"])
+        except Exception as exc:
+            logger.error("Failed to recover chain for task %s: %s", task.get("task_id"), exc, exc_info=True)

@@ -16,8 +16,6 @@ def build_transcription_runtime_payload():
     model = str(defaults.get("translator_model") or "").strip()
     base_url = str(defaults.get("translator_base_url") or "").strip()
     translation_enabled = provider == "openai_compatible" and bool(model) and bool(base_url)
-    if config.TRANSCRIPTION_LITE:
-        translation_enabled = translation_enabled and bool(config.TRANSCRIPTION_TRANSLATOR_API_KEY)
     default_model = get_default_whisper_model_id()
     return {
         "ok": True,
@@ -31,7 +29,7 @@ def build_transcription_runtime_payload():
             "provider": provider,
             "model": model,
             "base_url": base_url,
-            "requires_api_key": config.TRANSCRIPTION_LITE,
+            "requires_api_key": False,
             "enabled": translation_enabled,
         },
     }

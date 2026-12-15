@@ -19,8 +19,6 @@ def validate_transcription_backend_guard(params):
     backend = str(params.get("transcription_backend") or config.DEFAULT_TRANSCRIPTION_BACKEND).strip().lower()
     if backend == "elevenlabs":
         if not get_elevenlabs_api_key():
-            if config.TRANSCRIPTION_LITE:
-                return "请在部署目录的 .env 中设置 ELEVENLABS_API_KEY，并重建容器。"
             return "ElevenLabs API Key 尚未配置，请先在管理中心完成配置。"
         return None
 
@@ -46,8 +44,6 @@ def validate_translation_provider_guard(params):
         return "当前仅支持 OpenAI 兼容格式的翻译提供器。"
     if not model:
         return "已启用翻译，但未配置翻译模型名。"
-    if config.TRANSCRIPTION_LITE and not config.TRANSCRIPTION_TRANSLATOR_API_KEY:
-        return "请在部署目录的 .env 中设置 DEEPSEEK_API_KEY，并重建容器。"
     if not base_url:
         return "已启用翻译，但未配置 OpenAI 兼容服务地址。"
     return None

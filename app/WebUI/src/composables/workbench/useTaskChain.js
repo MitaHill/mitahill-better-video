@@ -1,4 +1,5 @@
-import { reactive, ref } from "vue";
+import { reactive, ref, watch } from "vue";
+import { TRANSCRIPTION_LITE } from "../../constants/edition";
 import { useWorkbenchFormsState } from "./useWorkbenchFormsState";
 import {
   buildConvertTaskFormData,
@@ -10,7 +11,7 @@ export const CHAIN_MAX_STEPS = 5;
 
 export const CHAIN_CATEGORY_OPTIONS = Object.freeze([
   { value: "enhance", label: "增强" },
-  { value: "convert", label: "转换" },
+  ...(!TRANSCRIPTION_LITE ? [{ value: "convert", label: "转换" }] : []),
   { value: "transcribe", label: "转录" },
 ]);
 
@@ -50,9 +51,12 @@ export const useTaskChain = ({ transcriptionRuntimeConfig }) => {
       ? config.installed_models.map((item) => String(item || "").trim().toLowerCase()).filter(Boolean)
       : [];
     if (!installed.length) return;
+    if (installed.includes(step.state.transcribeForm.whisperModel)) return;
     const active = String(config?.active_model || "").trim().toLowerCase();
     step.state.transcribeForm.whisperModel = installed.includes(active) ? active : installed[0];
   };
+
+  watch(() => transcriptionRuntimeConfig?.value, () => steps.forEach(syncTranscribeModel));
 
   const createStep = (category) => {
     stepSeq += 1;
@@ -65,9 +69,15 @@ export const useTaskChain = ({ transcriptionRuntimeConfig }) => {
     return step;
   };
 
-  const addStep = (category = "enhance") => {
+  const addStep = (category) => {
     if (steps.length >= CHAIN_MAX_STEPS) return;
-    steps.push(createStep(category));
+    const lastCategory = steps[steps.length - 1]?.category;
+    const nextCategory = category || (TRANSCRIPTION_LITE && lastCategory === "enhance" ? "transcribe" : "enhance");
+    if (TRANSCRIPTION_LITE && lastCategory === "transcribe") {
+      steps.splice(steps.length - 1, 0, createStep(nextCategory));
+    } else {
+      steps.push(createStep(nextCategory));
+    }
   };
 
   const removeStep = (index) => {

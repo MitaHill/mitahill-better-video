@@ -1,3 +1,4 @@
+import io
 import json
 import subprocess
 import tempfile
@@ -8,10 +9,13 @@ from pathlib import Path
 from unittest.mock import patch
 
 from app.src.Api.app_factory import create_app
-from app.src.Api.services.admin import transcription_config
-from app.src.Api.services.admin.transcription_catalog import list_transcription_models
+from app.src.Api.routes.admin_sections import debug
+from app.src.Api.services.admin import debug_tools, model_checks, transcription_config
+from app.src.Api.services.admin.transcription_catalog import build_whisper_model_entry, list_transcription_models
+from app.src.Api.task_parsers.transcription import parse_transcription_task_params
 from app.src.Config import settings as config
 from app.src.Database import core as db
+from app.src.Database import transcription_admin
 from app.src.Worker.pipelines.transcription import io_ops as transcription_io
 from app.src.Worker.pipelines.transcription import pipeline as transcription_pipeline
 from app.src.Worker.pipelines.transcription.options import normalize_transcription_options
@@ -28,8 +32,8 @@ class TranscriptionLiteTests(unittest.TestCase):
             DEFAULT_WHISPER_MODEL="large-v3-turbo-q5_0",
             ELEVENLABS_API_KEY="",
         ))
-        temp_dir = stack.enter_context(tempfile.TemporaryDirectory())
-        stack.enter_context(patch.object(db, "DB_PATH", Path(temp_dir) / "tasks.db"))
+        self.root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+        stack.enter_context(patch.object(db, "DB_PATH", self.root / "tasks.db"))
         db.init_db()
         self.client = create_app().test_client()
 
@@ -58,7 +62,7 @@ class TranscriptionLiteTests(unittest.TestCase):
     def test_transcription_routes_and_modes_in_lite_edition(self):
         for fields, error in (
             ({"transcription_backend": "whisper", "whisper_model": "large-v3-turbo-q5_0"}, "Whisper 模型尚未安装"),
-            ({"transcription_backend": "elevenlabs"}, "ELEVENLABS_API_KEY"),
+            ({"transcription_backend": "elevenlabs"}, "请先在管理中心"),
         ):
             with self.subTest(fields=fields):
                 response = self.client.post("/api/transcriptions", data=fields)
@@ -80,51 +84,161 @@ class TranscriptionLiteTests(unittest.TestCase):
                 self.assertEqual(response.status_code, 400)
                 self.assertIn("Whisper 模型尚未安装", response.json["error"])
 
-        for method, endpoint in (
-            ("POST", "/api/chains"),
-            ("POST", "/api/admin/debug/test-transcription-model"),
-        ):
-            with self.subTest(endpoint=endpoint):
-                self.assertIn(self.client.open(endpoint, method=method).status_code, (404, 405))
-
         # 视频超分接口与免密管理页已对 NanoPi M6 开放
         self.assertEqual(self.client.post("/api/tasks").status_code, 400)
         self.assertEqual(self.client.post("/api/tasks/batch").status_code, 400)
         self.assertEqual(self.client.get("/api/admin/overview").status_code, 200)
         self.assertEqual(self.client.get("/api/admin/session").json["auth_required"], False)
 
-    def test_queued_translation_uses_server_side_key_only_for_the_configured_address(self):
-        base_url = "https://translation.example.com"
+    def test_transcription_chain_route_validates_steps_before_allocating_tasks(self):
+        for final_step, error in (
+            ({"category": "convert"}, "NanoPi M6 版只支持"),
+            ({"category": "transcribe", "params": {"transcription_backend": "unknown"}}, "不支持的转录引擎"),
+            ({"category": "transcribe"}, "Whisper 模型尚未安装"),
+            ({"category": "transcribe", "params": {"transcription_backend": "elevenlabs"}}, "请先在管理中心"),
+        ):
+            with self.subTest(final_step=final_step):
+                response = self.client.post("/api/chains", data={
+                    "file": (io.BytesIO(b"video"), "source.mp4"),
+                    "steps": json.dumps([{"category": "enhance"}, final_step]),
+                })
+                self.assertEqual(response.status_code, 400)
+                self.assertIn(error, response.json["error"])
+
+        self.client.put("/api/admin/config/transcription-sources", json={
+            "elevenlabs": {"api_key": "fixture-key"}, "translation": {"provider": "none"},
+        })
+        response = self.client.post("/api/chains", data={
+            "file": (io.BytesIO(b"video"), "source.mp4"),
+            "steps": json.dumps([
+                {"category": "enhance"},
+                {"category": "transcribe", "params": {
+                    "transcription_backend": "elevenlabs", "translate_to": "zh",
+                }},
+            ]),
+        })
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("配置可用翻译提供器", response.json["error"])
+        self.assertEqual(db.get_unfinished_tasks(), [])
+
+    def test_saved_config_overrides_env_and_supports_keyless_translation(self):
         with patch.multiple(
             config,
             TRANSCRIPTION_TRANSLATOR_PROVIDER="openai_compatible",
-            TRANSCRIPTION_TRANSLATOR_BASE_URL=base_url,
+            TRANSCRIPTION_TRANSLATOR_BASE_URL="https://translation.example.com",
             TRANSCRIPTION_TRANSLATOR_MODEL="deepseek-flash",
-            TRANSCRIPTION_TRANSLATOR_API_KEY="fixture-key",
+            TRANSCRIPTION_TRANSLATOR_API_KEY="env-translation-key",
+            ELEVENLABS_API_KEY="env-scribe-key",
         ):
-            self.check_translation_credentials(base_url)
+            endpoint = "/api/admin/config/transcription-sources"
+            public = self.client.get(endpoint).json
+            for section in ("translation", "elevenlabs"):
+                self.assertTrue(public[section]["api_key_configured"])
+                self.assertNotIn("api_key", public[section])
+            original_task = parse_transcription_task_params({"translate_to": "zh"})
+            self.assertEqual(normalize_transcription_options(original_task)["translator_api_key"], "env-translation-key")
+            self.assertEqual(transcription_config.get_elevenlabs_api_key(), "env-scribe-key")
 
-    def check_translation_credentials(self, base_url):
-        transcription_config.update_transcription_config({
-            "translation": {"base_url": "https://ignored.example.com", "api_key": "ignored"}
-        })
-        self.assertEqual(transcription_config.get_transcription_config()["translation"]["api_key"], "")
-        public = transcription_config.get_public_transcription_config()
-        self.assertTrue(public["translation"]["api_key_configured"])
-        self.assertNotIn("api_key", public["translation"])
+            base_url = "http://ollama:11434/v1"
+            response = self.client.put(endpoint, json={
+                "translation": {"base_url": base_url, "model": "qwen", "api_key": ""},
+                "elevenlabs": {"api_key": "saved-scribe-key"},
+            })
+            self.assertEqual(response.status_code, 200)
+            self.assertFalse(response.json["config"]["translation"]["api_key_configured"])
+            self.assertEqual(transcription_config.get_elevenlabs_api_key(), "saved-scribe-key")
+            runtime = self.client.get("/api/transcriptions/runtime-config").json
+            self.assertEqual(runtime["translation"]["base_url"], base_url)
+            self.assertTrue(runtime["translation"]["enabled"])
+            self.assertFalse(runtime["translation"]["requires_api_key"])
+            self.assertTrue(runtime["transcription"]["elevenlabs_configured"])
 
-        from app.src.Api.task_parsers.transcription import parse_transcription_task_params
-
-        task_params = parse_transcription_task_params({"translate_to": "zh"})
-        self.assertNotIn("translator_api_key", task_params)
-        self.assertEqual(task_params["transcription_backend"], "whisper")
-        self.assertEqual(task_params["whisper_model"], "large-v3-turbo-q5_0")
-        self.assertEqual(normalize_transcription_options(task_params)["translator_api_key"], "fixture-key")
-
-        self.assertEqual(task_params["translator_base_url"], base_url)
-        with patch.object(config, "TRANSCRIPTION_TRANSLATOR_BASE_URL", "https://other.example.com"):
+            task_params = parse_transcription_task_params({"translate_to": "zh"})
+            self.assertNotIn("translator_api_key", task_params)
+            self.assertEqual(task_params["whisper_model"], "large-v3-turbo-q5_0")
+            self.assertEqual(normalize_transcription_options(task_params)["translator_api_key"], "")
             with self.assertRaisesRegex(ValueError, "翻译服务地址已变更"):
-                normalize_transcription_options(task_params)
+                normalize_transcription_options(original_task)
+            with patch.object(model_checks, "_test_openai_compatible", return_value={"ok": True}) as translate:
+                self.assertEqual(self.client.post("/api/admin/debug/test-translation-provider").status_code, 200)
+                self.assertEqual(translate.call_args.kwargs["api_key"], "")
+                self.assertEqual(translate.call_args.kwargs["base_url"], base_url)
+            with patch("app.src.Worker.pipelines.transcription.scribe_engine.test_connection", return_value={"ok": True}) as scribe:
+                self.assertEqual(self.client.post("/api/admin/debug/test-elevenlabs").status_code, 200)
+                scribe.assert_called_once_with("saved-scribe-key")
+
+            response = self.client.put(endpoint, json={"translation": {"api_key": "saved-translation-key"}})
+            self.assertTrue(response.json["config"]["translation"]["api_key_configured"])
+            self.assertNotIn("api_key", response.json["config"]["translation"])
+            self.assertEqual(normalize_transcription_options(task_params)["translator_api_key"], "saved-translation-key")
+
+            response = self.client.put(endpoint, json={"elevenlabs": {"clear_api_key": True}})
+            self.assertFalse(response.json["config"]["elevenlabs"]["api_key_configured"])
+            self.assertEqual(transcription_config.get_elevenlabs_api_key(), "")
+            runtime = self.client.get("/api/transcriptions/runtime-config").json
+            self.assertFalse(runtime["transcription"]["elevenlabs_configured"])
+
+    def test_legacy_lite_config_seeds_env_keys_once(self):
+        old = transcription_config.default_transcription_config()
+        old["version"] = 1
+        old.pop("runtime")
+        old["translation"].update({"api_key": "", "base_url": "https://old.example", "prompt": "保留提示词"})
+        old["elevenlabs"]["api_key"] = ""
+        transcription_admin.set_transcription_config(old)
+
+        with patch.multiple(config, TRANSCRIPTION_TRANSLATOR_BASE_URL="https://new.example",
+                            TRANSCRIPTION_TRANSLATOR_API_KEY="translation-key", ELEVENLABS_API_KEY="scribe-key"):
+            current = transcription_config.get_transcription_config()
+            self.assertEqual(current["translation"]["api_key"], "translation-key")
+            self.assertEqual(current["translation"]["base_url"], "https://new.example")
+            self.assertEqual(current["translation"]["prompt"], "保留提示词")
+            self.assertEqual(current["elevenlabs"]["api_key"], "scribe-key")
+            self.client.put("/api/admin/config/transcription-sources", json={
+                "translation": {"api_key": ""}, "elevenlabs": {"clear_api_key": True},
+            })
+            self.assertEqual(transcription_config.get_parser_defaults()["translator_api_key"], "")
+            self.assertEqual(transcription_config.get_elevenlabs_api_key(), "")
+
+    def test_model_debug_defaults_to_rknn_model_and_warms_up(self):
+        model_id = "large-v3-turbo-q5_0"
+        entry = build_whisper_model_entry(model_id)
+        entry["local_path"] = str(self.root)
+        for name in entry["required_files"]:
+            (self.root / name).touch()
+        with (
+            patch.object(debug_tools, "get_transcription_config", return_value={}),
+            patch.object(debug_tools, "resolve_model_entry", return_value=entry) as resolve,
+            patch.object(debug_tools, "warmup_transcription_model", side_effect=model_checks._warmup_transcription_model),
+            patch("app.src.Worker.pipelines.transcription.whisper_rknn_engine.WhisperRknnEngine.transcribe") as transcribe,
+        ):
+            response = self.client.post("/api/admin/debug/test-transcription-model")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json["model_id"], model_id)
+        self.assertEqual(response.json["steps"][-1]["device"], "rknn_npu")
+        resolve.assert_called_once_with("whisper", model_id)
+        self.assertEqual(transcribe.call_args.kwargs["model_name"], model_id)
+
+    def test_hardware_debug_returns_both_probe_results_and_is_lite_only(self):
+        endpoint = "/api/admin/debug/test-rknn-hardware"
+        npu = {"ok": True, "checks": {"npu_device": {"ok": True}}, "errors": []}
+        with patch.object(debug, "probe_rknn_environment", return_value=npu) as probe, \
+                patch.object(debug, "get_available_output_codecs", return_value=["h264", "h265"]) as codecs:
+            response = self.client.post(endpoint)
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json["rknn"], npu)
+            self.assertEqual(response.json["rkmpp_codecs"], ["h264", "h265"])
+            codecs.return_value = []
+            response = self.client.post(endpoint)
+            self.assertEqual(response.status_code, 400)
+            self.assertIn("RKMPP", response.json["errors"][0])
+            probe.return_value = {"ok": False, "checks": {}, "errors": ["NPU 设备节点不存在"]}
+            codecs.return_value = ["h264"]
+            response = self.client.post(endpoint)
+            self.assertEqual(response.status_code, 400)
+            self.assertEqual(response.json["errors"], ["NPU 设备节点不存在"])
+            self.assertEqual(response.json["rkmpp_codecs"], ["h264"])
+            with patch.object(config, "TRANSCRIPTION_LITE", False):
+                self.assertEqual(self.client.post(endpoint).status_code, 404)
 
 
 class _FakeTranslator:

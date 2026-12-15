@@ -3,7 +3,7 @@ from pathlib import Path
 from app.src.Database import core as db
 from app.src.Utils.http import ffprobe_info
 
-from .uploads import new_task_dirs, save_uploaded_files
+from .uploads import cleanup_task_dirs, new_task_dirs, save_uploaded_files
 from .batch_tasks import add_batch_item, create_batch
 
 
@@ -27,28 +27,34 @@ def _create_transcription_task_from_files(media_files, client_ip, params, output
         return None, "at least one audio/video media file is required"
 
     task_id, run_dir, upload_dir = new_task_dirs(output_root, upload_root)
-    media_dir = upload_dir / "media"
-    media_dir.mkdir(parents=True, exist_ok=True)
+    committed = False
+    try:
+        media_dir = upload_dir / "media"
+        media_dir.mkdir(parents=True, exist_ok=True)
 
-    saved, err = save_uploaded_files(media_files, media_dir)
-    if err:
-        return None, err
-    if not saved:
-        return None, "no valid media files"
+        saved, err = save_uploaded_files(media_files, media_dir)
+        if err:
+            return None, err
+        if not saved:
+            return None, "no valid media files"
 
-    task_params = dict(params)
-    task_params["media_files"] = saved
-    first_media = Path(saved[0]["upload_path"])
-    first_info = ffprobe_info(first_media)
-    video_info = {
-        "filename": saved[0]["filename"],
-        "upload_path": saved[0]["upload_path"],
-        "size_mb": saved[0]["size_mb"],
-        "media_count": len(saved),
-        **first_info,
-    }
-    db.create_task(task_id, client_ip, task_params, video_info, task_category="transcribe")
-    return task_id, None
+        task_params = dict(params)
+        task_params["media_files"] = saved
+        first_media = Path(saved[0]["upload_path"])
+        first_info = ffprobe_info(first_media)
+        video_info = {
+            "filename": saved[0]["filename"],
+            "upload_path": saved[0]["upload_path"],
+            "size_mb": saved[0]["size_mb"],
+            "media_count": len(saved),
+            **first_info,
+        }
+        db.create_task(task_id, client_ip, task_params, video_info, task_category="transcribe")
+        committed = True
+        return task_id, None
+    finally:
+        if not committed:
+            cleanup_task_dirs(run_dir, upload_dir)
 
 
 def create_transcription_task(req, client_ip, params, output_root, upload_root):

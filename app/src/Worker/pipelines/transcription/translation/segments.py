@@ -32,19 +32,23 @@ def _translate_batch(translator, batch, target_language, items, offset):
         return [row["text"].encode("utf-8")[:1000].decode("utf-8", errors="ignore") for row in rows]
 
     try:
-        return translator.translate_batch(
-            batch, target_language,
-            context_before=context(items[max(0, offset - 3):offset]),
-            context_after=context(items[offset + len(batch):offset + len(batch) + 3]),
+        return (
+            translator.translate_batch(
+                batch, target_language,
+                context_before=context(items[max(0, offset - 3):offset]),
+                context_after=context(items[offset + len(batch):offset + len(batch) + 3]),
+            ),
+            0,
         )
     except TranslationFormatError:
         logger.warning("Invalid batch translation at ID %s; retry individual segments", batch[0]["id"])
     except TranslationRequestError:
         logger.warning("Batch request exhausted retries at ID %s; use fallback", batch[0]["id"])
         translator._record(fallbacks=len(batch))
-        return {item["id"]: translator.fallback_text(item["text"]) for item in batch}
+        return {item["id"]: translator.fallback_text(item["text"]) for item in batch}, len(batch)
 
     result = {}
+    fallbacks = 0
     for item in batch:
         try:
             result[item["id"]] = translator.translate_text(item["text"], target_language)
@@ -53,8 +57,9 @@ def _translate_batch(translator, batch, target_language, items, offset):
         except (TranslationRequestError, TranslationFormatError):
             logger.warning("Translation failed at ID %s; use fallback", item["id"])
             translator._record(fallbacks=1)
+            fallbacks += 1
             result[item["id"]] = translator.fallback_text(item["text"])
-    return result
+    return result, fallbacks
 
 
 def translate_segments(
@@ -75,6 +80,7 @@ def translate_segments(
             items.append({"id": idx, "text": segment["text"]})
     total = len(translated)
     done = total - len(items)
+    total_fallbacks = 0
     batches = iter(_batches(items, translator.batch_size))
     offset, batch_count = 0, 0
     started = last_emit = time.monotonic()
@@ -97,7 +103,8 @@ def translate_segments(
             while pending:
                 completed, _ = wait(pending, return_when=FIRST_COMPLETED)
                 for future in completed:
-                    result = future.result()
+                    result, batch_fallbacks = future.result()
+                    total_fallbacks += batch_fallbacks
                     for item_id, text in result.items():
                         translated[item_id]["text"] = _normalize_segment_text(text)
                     done += pending.pop(future)
@@ -111,6 +118,8 @@ def translate_segments(
             for future in pending:
                 future.cancel()
             raise
+    if items and total_fallbacks >= len(items):
+        raise TranslationServiceError("翻译请求全部失败，未生成有效译文，请检查翻译服务配置或网络连通性。")
     if progress_callback:
         progress_callback(total, total)
     logger.info(

@@ -167,7 +167,7 @@ def _warmup_transcription_model(model_entry: Dict) -> Dict:
 
 
 def warmup_transcription_model(model_entry: Dict) -> Dict:
-    """Run a CUDA warmup outside the Flask process."""
+    """Run the model warmup outside the Flask process."""
     command = [
         sys.executable,
         "-m",

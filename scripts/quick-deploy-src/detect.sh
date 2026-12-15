@@ -54,10 +54,14 @@ check_gpu() {
   fi
 
   command -v "$nvidia_smi" >/dev/null 2>&1 || fail "$(msg nvidia_missing)"
-  "$nvidia_smi" >/tmp/mitahill-better-video-nvidia-smi.log 2>&1 || {
-    cat /tmp/mitahill-better-video-nvidia-smi.log >&2
+  local log_file
+  log_file="$(mktemp)"
+  if ! "$nvidia_smi" >"$log_file" 2>&1; then
+    cat "$log_file" >&2
+    rm -f "$log_file"
     fail "$(msg nvidia_failed)"
-  }
+  fi
+  rm -f "$log_file"
   info "$(msg nvidia_ok)"
 }
 
@@ -80,10 +84,14 @@ check_docker_gpu() {
   local image="${GPU_TEST_IMAGE:-nvidia/cuda:12.1.1-base-ubuntu22.04}"
 
   info "$(msg docker_gpu_check): $image"
-  docker run --rm --gpus all "$image" nvidia-smi >/tmp/mitahill-better-video-docker-gpu.log 2>&1 || {
-    cat /tmp/mitahill-better-video-docker-gpu.log >&2
+  local log_file
+  log_file="$(mktemp)"
+  if ! docker run --rm --gpus all "$image" nvidia-smi >"$log_file" 2>&1; then
+    cat "$log_file" >&2
+    rm -f "$log_file"
     fail "$(msg docker_gpu_failed)"
-  }
+  fi
+  rm -f "$log_file"
   info "$(msg docker_gpu_ok)"
 }
 

@@ -87,11 +87,7 @@ def normalize_transcription_options(raw):
             or config.TRANSCRIPTION_TRANSLATOR_MODEL
             or ""
         ).strip(),
-        "translator_api_key": (
-            options.get("translator_api_key")
-            or config.TRANSCRIPTION_TRANSLATOR_API_KEY
-            or ""
-        ).strip(),
+        "translator_api_key": "",
         "translator_prompt": str(translator_prompt or "").strip(),
         "translator_fallback_mode": fallback_mode,
         "translator_batch_size": config.TRANSCRIPTION_TRANSLATOR_BATCH_SIZE,
@@ -99,13 +95,15 @@ def normalize_transcription_options(raw):
         "generate_bilingual": True,
         "export_json": False,
     }
-    if config.TRANSCRIPTION_LITE and translate_to:
+    if not config.TRANSCRIPTION_LITE:
+        normalized["translator_api_key"] = str(
+            options.get("translator_api_key", config.TRANSCRIPTION_TRANSLATOR_API_KEY) or ""
+        ).strip()
+    elif translate_to:
         from app.src.Api.services.admin.transcription_config import get_parser_defaults
 
         defaults = get_parser_defaults()
         if defaults["translator_base_url"] != translator_base_url:
             raise ValueError("翻译服务地址已变更，请重新提交任务")
-        if not defaults["translator_api_key"]:
-            raise ValueError("请在部署目录的 .env 中设置 DEEPSEEK_API_KEY")
         normalized["translator_api_key"] = defaults["translator_api_key"]
     return normalized

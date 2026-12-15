@@ -1,7 +1,7 @@
 import logging
 from typing import Dict, Optional
 
-from app.src.Config import settings as config
+from app.src.Data.transcription_models import get_default_whisper_model_id
 
 from .model_checks import (
     resolve_model_entry,
@@ -64,7 +64,9 @@ def run_transcription_model_test(
     current = get_transcription_config()
     transcription = current.get("transcription") or {}
     chosen_backend = str(backend or transcription.get("backend") or "whisper").strip().lower()
-    chosen_model_id = str(model_id or transcription.get("active_model") or "large-v3").strip().lower()
+    chosen_model_id = str(
+        model_id or transcription.get("active_model") or get_default_whisper_model_id()
+    ).strip().lower()
 
     result = {
         "ok": False,
@@ -159,8 +161,6 @@ def run_transcription_model_test(
 def run_translation_provider_test() -> Dict:
     current = get_transcription_config()
     translation = current.get("translation") or {}
-    if config.TRANSCRIPTION_LITE:
-        translation = {**translation, "api_key": config.TRANSCRIPTION_TRANSLATOR_API_KEY}
     result = test_translation_provider(translation)
     if not result.get("ok"):
         logger.error("Translation source test failed: %s", result.get("error"))

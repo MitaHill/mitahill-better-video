@@ -52,10 +52,6 @@ def parse_transcription_task_params(form):
             defaults.get("translator_model", config.TRANSCRIPTION_TRANSLATOR_MODEL)
             or ""
         ).strip(),
-        "translator_api_key": (
-            defaults.get("translator_api_key", config.TRANSCRIPTION_TRANSLATOR_API_KEY)
-            or ""
-        ).strip(),
         "translator_prompt": (
             defaults.get("translator_prompt", config.TRANSCRIPTION_TRANSLATOR_PROMPT)
             or ""
@@ -73,7 +69,9 @@ def parse_transcription_task_params(form):
         "beam_size": int_from_form(form, "beam_size", 5),
         "best_of": int_from_form(form, "best_of", 5),
     }
-    if config.TRANSCRIPTION_LITE:
-        # 密钥在任务进程中读取，避免写入任务参数。
-        parsed.pop("translator_api_key")
+    # M6 的任务进程按已保存的服务地址读取密钥，任务记录只保存非敏感参数。
+    if not config.TRANSCRIPTION_LITE:
+        parsed["translator_api_key"] = (
+            defaults.get("translator_api_key", config.TRANSCRIPTION_TRANSLATOR_API_KEY) or ""
+        ).strip()
     return parsed

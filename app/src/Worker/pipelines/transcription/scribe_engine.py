@@ -1,5 +1,6 @@
 import logging
 import mimetypes
+import os
 from pathlib import Path
 
 import requests
@@ -8,6 +9,7 @@ import requests
 SCRIBE_URL = "https://api.elevenlabs.io/v1/speech-to-text"
 USER_URL = "https://api.elevenlabs.io/v1/user"
 MAX_FILE_BYTES = 3 * 1024 * 1024 * 1024
+SCRIBE_READ_TIMEOUT_SECONDS = max(60, int(os.getenv("SCRIBE_READ_TIMEOUT_SECONDS", "1800")))
 
 logger = logging.getLogger("SCRIBE_ENGINE")
 
@@ -214,7 +216,7 @@ class ScribeEngine:
                         "Content-Type": monitor.content_type,
                     },
                     data=monitor,
-                    timeout=(30, None),
+                    timeout=(30, SCRIBE_READ_TIMEOUT_SECONDS),
                     allow_redirects=False,
                 )
             except requests.RequestException as exc:
