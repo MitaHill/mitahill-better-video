@@ -44,6 +44,9 @@ class FakeDb:
     def get_chain_child_edges(self, task_id):
         return []
 
+    def get_chain_parent_edges(self, task_id):
+        return []
+
     def release_waiting_chain_task(self, task_id, params, video_info):
         self.params_writes[task_id] = params
         self.video_info_writes[task_id] = video_info

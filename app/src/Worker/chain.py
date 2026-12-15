@@ -99,7 +99,10 @@ def _edge_is_dead(parent, branch):
 
 
 def _has_live_parent_edge(task_id):
-    parent_edges = db.get_chain_parent_edges(task_id)
+    getter = getattr(db, "get_chain_parent_edges", None)
+    if getter is None:
+        return False
+    parent_edges = getter(task_id)
     if len(parent_edges) <= 1:
         return False
     for edge in parent_edges:
