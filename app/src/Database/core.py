@@ -733,10 +733,15 @@ def get_chain_child_edges(task_id):
 
 
 def get_chain_parents(task_id):
+    return [edge["parent_task_id"] for edge in get_chain_parent_edges(task_id)]
+
+
+def get_chain_parent_edges(task_id):
     conn = get_connection()
     try:
-        return [row[0] for row in conn.execute(
-            "SELECT parent_task_id FROM task_chain_edges WHERE child_task_id = ? ORDER BY parent_task_id",
+        conn.row_factory = sqlite3.Row
+        return [dict(row) for row in conn.execute(
+            "SELECT parent_task_id, branch FROM task_chain_edges WHERE child_task_id = ? ORDER BY parent_task_id",
             (task_id,),
         )]
     finally:

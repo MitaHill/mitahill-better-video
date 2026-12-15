@@ -77,6 +77,38 @@ def _finish_waiting_step(task, status, message):
     return False
 
 
+def _edge_is_dead(parent, branch):
+    if not parent:
+        return True
+    status = parent.get("status")
+    branch = branch or None
+    if status == "SKIPPED":
+        return True
+    if status == "FAILED":
+        if branch == "error" and not db.is_task_cancel_requested(parent["task_id"]):
+            return False
+        return True
+    if status == "COMPLETED":
+        if parent.get("task_category") == "condition":
+            result = json.loads(parent.get("video_info") or "{}").get("condition_result")
+            if isinstance(result, bool):
+                return branch != ("true" if result else "false")
+            return True
+        return branch is not None
+    return False
+
+
+def _has_live_parent_edge(task_id):
+    parent_edges = db.get_chain_parent_edges(task_id)
+    if len(parent_edges) <= 1:
+        return False
+    for edge in parent_edges:
+        parent = db.get_task(edge["parent_task_id"])
+        if not _edge_is_dead(parent, edge.get("branch")):
+            return True
+    return False
+
+
 def _cascade(edges, status, reason):
     seen = set()
     queue = deque(edges)
@@ -89,6 +121,8 @@ def _cascade(edges, status, reason):
         if not child:
             continue
         if child["status"] == "WAITING":
+            if _has_live_parent_edge(child_id):
+                continue
             _finish_waiting_step(child, status, reason)
         queue.extend(_child_edges(child))
 

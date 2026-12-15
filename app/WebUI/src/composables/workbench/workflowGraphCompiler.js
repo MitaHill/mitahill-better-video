@@ -131,8 +131,17 @@ export const validateConnection = (nodes, edges, connection, { allowBranching = 
   if (!allowBranching && (edges || []).some((e) => e.source === sourceId)) {
     return "当前线性任务链模式每个节点仅支持单路输出。";
   }
-  if ((!allowBranching || targetNode.data?.kind !== "output") && (edges || []).some((e) => e.target === targetId)) {
+  const allowsMultiInput = targetNode.data?.kind === "output" || targetNode.data?.kind === "gate";
+  if ((!allowBranching || !allowsMultiInput) && (edges || []).some((e) => e.target === targetId)) {
     return "处理节点仅支持单路输入，不能汇合多路输入。";
+  }
+  if (targetNode.data?.kind === "gate") {
+    const existingInputs = (edges || []).filter((e) => e.target === targetId);
+    const sourceIsInput = sourceNode.data?.kind === "input";
+    if ((sourceIsInput && existingInputs.length > 0) ||
+        (!sourceIsInput && existingInputs.some((e) => nodeMap.get(e.source)?.data?.kind === "input"))) {
+      return "人工确认节点不能同时连接输入媒体与其他上游节点。";
+    }
   }
 
   return "";
@@ -196,14 +205,23 @@ export const compileGraphToDag = (nodes, edges, file, { isLite = false } = {}) =
     }
   }
 
-  // 每个处理节点只有一路输入。按层遍历可以同时确定执行顺序和检查可达性。
+  // 人工确认节点允许多路汇合输入，使用拓扑排序确定执行顺序并检查可达性。
+  const indegree = new Map(processing.map((node) => [node.id, 0]));
+  for (const sourceEdges of children.values()) {
+    for (const edge of sourceEdges) {
+      indegree.set(edge.target, (indegree.get(edge.target) || 0) + 1);
+    }
+  }
   const ordered = [inputId];
   const graphEdges = [];
-  for (const source of ordered) {
+  for (let i = 0; i < ordered.length; i += 1) {
+    const source = ordered[i];
     for (const edge of children.get(source)) {
-      ordered.push(edge.target);
       const branch = edgeSourceHandle(edge);
       graphEdges.push({ source: source === inputId ? "input" : source, target: edge.target, ...(branch && { branch }) });
+      const nextDegree = (indegree.get(edge.target) || 0) - 1;
+      indegree.set(edge.target, nextDegree);
+      if (nextDegree === 0) ordered.push(edge.target);
     }
   }
   const orderedNodeIds = ordered.slice(1);

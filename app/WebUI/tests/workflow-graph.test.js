@@ -300,3 +300,34 @@ test("workflow templates and imported JSON preserve control nodes, branch handle
     scope.stop();
   }
 });
+
+test("gate allows multiple upstream inputs and compiles a valid topological DAG", () => {
+  const nodes = [
+    makeNode("in", "input"),
+    makeNode("enh", "enhance"),
+    makeNode("tr", "transcribe"),
+    makeNode("review", "gate"),
+    makeNode("out", "output"),
+  ];
+  const edges = [
+    { source: "in", target: "enh" },
+    { source: "enh", target: "tr" },
+    { source: "enh", target: "review", sourceHandle: "error" },
+    { source: "tr", target: "review", sourceHandle: "error" },
+    { source: "tr", target: "out" },
+    { source: "review", target: "out" },
+  ];
+  assert.equal(validateConnection(nodes, edges.slice(0, 3), edges[3], { allowBranching: true }), "");
+  assert.match(validateConnection(nodes, edges.slice(0, 3), { source: "in", target: "review" }, { allowBranching: true }), /不能同时连接输入媒体/);
+
+  const compiled = compileGraphToDag(nodes, edges, { name: "video.mp4" });
+  assert.equal(compiled.error, "");
+  assert.deepEqual(compiled.orderedNodeIds, ["enh", "tr", "review"]);
+  assert.deepEqual(
+    compiled.payload.graph.edges.filter((edge) => edge.target === "review"),
+    [
+      { source: "enh", target: "review", branch: "error" },
+      { source: "tr", target: "review", branch: "error" },
+    ]
+  );
+});

@@ -174,9 +174,12 @@ def _order_dag(graph):
     for node_id in ordered:
         if not parents[node_id]:
             return None, None, f"节点 {node_id} 缺少上游输入"
-        if len(parents[node_id]) > 1:
-            return None, None, f"节点 {node_id} 不支持多路汇合输入"
         category = categories[node_id]
+        if len(parents[node_id]) > 1:
+            if category != "gate":
+                return None, None, f"节点 {node_id} 不支持多路汇合输入"
+            if "input" in parents[node_id]:
+                return None, None, f"人工确认节点 {node_id} 不能同时连接输入媒体与其他上游节点"
         if category == "condition" and not children[node_id]:
             return None, None, f"条件节点 {node_id} 缺少 true 或 false 出边"
         if any(branches[node_id, target] is None for target in children[node_id]):
@@ -189,7 +192,8 @@ def _order_dag(graph):
                     return None, None, f"节点 {node_id} 的转换模式 {mode} 会产出多个文件，只能作为分支末步"
 
     return [(node_id, nodes_by_id[node_id]) for node_id in ordered], {
-        node_id: (sources[0], branches[sources[0], node_id]) for node_id, sources in parents.items()
+        node_id: [(source, branches[source, node_id]) for source in sources]
+        for node_id, sources in parents.items()
     }, None
 
 
@@ -268,9 +272,9 @@ def create_linear_chain(upload, steps, client_ip, output_root, upload_root, logg
         if len(ids) != len(steps):
             return None, "画布处理节点与步骤数量不一致"
     ordered = list(zip(ids, steps))
-    parents = {key: (ids[i-1] if i else "input", None) for i, key in enumerate(ids)}
+    parents = {key: [(ids[i-1] if i else "input", None)] for i, key in enumerate(ids)}
     graph = {"nodes": [{**step, "id": key} for key, step in ordered],
-             "edges": [{"source": parent, "target": key} for key, (parent, _) in parents.items()]}
+             "edges": [{"source": parent, "target": key} for key, node_parents in parents.items() for parent, _ in node_parents]}
     parsed, err = _parse_steps(ordered, is_dag=False)
     if err:
         return None, err
@@ -314,7 +318,7 @@ def _store_chain(upload, parsed, parents, client_ip, output_root, upload_root, l
             task_id, _, upload_dir = allocated[index]
             node_task_map[node_id] = task_id
             status, video_info = "WAITING", {}
-            if parents[node_id][0] == "input":
+            if any(parent == "input" for parent, _ in parents[node_id]):
                 root_source = source
                 if index:
                     # 同一份上传内容，每个根任务拥有自己的路径，删除兄弟任务时仍可读取。
@@ -350,10 +354,11 @@ def _store_chain(upload, parsed, parents, client_ip, output_root, upload_root, l
                         chain_id, task_id, category, item_label=f"{index + 1}.{category}",
                         connection=conn, node_id=parsed[index][0],
                     )
-                for node_id, (parent, branch) in parents.items():
-                    if parent != "input":
-                        db.add_chain_edge(node_task_map[parent], node_task_map[node_id],
-                                          branch=branch, connection=conn)
+                for node_id, node_parents in parents.items():
+                    for parent, branch in node_parents:
+                        if parent != "input":
+                            db.add_chain_edge(node_task_map[parent], node_task_map[node_id],
+                                              branch=branch, connection=conn)
             committed = True
         finally:
             conn.close()
