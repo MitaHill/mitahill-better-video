@@ -95,7 +95,7 @@ const unitText = computed(() => {
   return `${label || "进度"} ${done}/${total}`;
 });
 
-const acceleratorLabel = computed(() => (TRANSCRIPTION_LITE ? "神经处理器" : "图形处理器"));
+const acceleratorLabel = computed(() => (TRANSCRIPTION_LITE ? "NPU" : "GPU"));
 
 const gpuText = computed(() => {
   if (props.live.gpu === null || props.live.gpu === undefined || props.live.gpu === "") {

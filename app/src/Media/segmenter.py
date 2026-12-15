@@ -64,9 +64,11 @@ class ProgressRecorder:
         if not force and (time.time() - self._last_flush) < config.PROGRESS_FLUSH_SECONDS:
             return
         progress = self.p_base + int((self._pending_frame / self.total_frames) * self.p_scale)
+        total_done = self.segment_start_frame + self._pending_frame - 1
+        total_total = self.total_total_frames or self.total_frames
         db.update_task_status(self.task_id, "PROCESSING", progress, self._pending_message,
-                              stage="enhance", unit_done=self._pending_frame,
-                              unit_total=self.total_frames, unit_label="帧")
+                              stage="enhance", unit_done=total_done,
+                              unit_total=total_total, unit_label="帧")
         db.update_segment_progress(self.task_id, self.segment_key, self._pending_frame)
         if self._pending_message:
             logger.info(
@@ -81,6 +83,7 @@ class ProgressRecorder:
 
     def emit_frame(self, frame_index, preview_updated=False, preview_reset=False):
         total_done = self.segment_start_frame + frame_index - 1
+        total_total = self.total_total_frames or self.total_frames
         now = time.time()
         if not preview_updated and config.EVENT_FLUSH_SECONDS > 0:
             if now - self._last_emit < config.EVENT_FLUSH_SECONDS:
@@ -98,15 +101,15 @@ class ProgressRecorder:
             "item_index": self.segment_index,
             "item_count": self.segment_count,
             "item_label": "分段" if self.segment_count else "",
-            "unit_done": frame_index,
-            "unit_total": self.total_frames,
+            "unit_done": total_done,
+            "unit_total": total_total,
             "unit_label": "帧",
             "segment_index": self.segment_index,
             "segment_count": self.segment_count,
             "segment_frame": frame_index,
             "segment_total": self.total_frames,
             "total_frame": total_done,
-            "total_total": self.total_total_frames,
+            "total_total": total_total,
             "progress": self.p_base + int((frame_index / self.total_frames) * self.p_scale),
             "gpu_util": self._last_gpu_util,
         }
