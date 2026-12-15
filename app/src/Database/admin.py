@@ -2,6 +2,7 @@ import datetime
 import hashlib
 import secrets
 import sqlite3
+from collections import deque
 from typing import Dict, List, Optional
 
 from werkzeug.security import check_password_hash, generate_password_hash
@@ -332,24 +333,24 @@ def cancel_task(task_id: str, reason: str = "已取消（管理员操作）") ->
         return task
 
     db_core.request_task_cancel(safe_task_id, reason=reason)
-    db_core.update_task_status(safe_task_id, "FAILED", progress=task.get("progress") or 0, message=reason)
     # 尚未入队的链步骤不会经过 Worker，取消时必须同时终止其后继。
-    current = task
+    queue = deque([task])
     seen = {safe_task_id}
-    while current.get("chain_next_task_id"):
-        next_id = current["chain_next_task_id"]
-        if next_id in seen:
-            break
-        seen.add(next_id)
-        current = db_core.get_task(next_id)
-        if not current:
-            break
-        next_status = str(current.get("status") or "").upper()
-        if next_status == "WAITING":
-            db_core.request_task_cancel(next_id, reason=reason)
-            db_core.update_task_status(next_id, "FAILED", message=reason)
-        elif next_status != "FAILED":
-            break
+    while queue:
+        current = queue.popleft()
+        children = db_core.get_chain_children(current["task_id"])
+        if not children and current.get("chain_next_task_id"):
+            children = [current["chain_next_task_id"]]
+        for child_id in children:
+            if child_id in seen:
+                continue
+            seen.add(child_id)
+            child = db_core.get_task(child_id)
+            if not child:
+                continue
+            if str(child.get("status") or "").upper() in {"WAITING", "PENDING"}:
+                db_core.request_task_cancel(child_id, reason=reason)
+            queue.append(child)
     latest = db_core.get_task(safe_task_id)
     return latest or task
 

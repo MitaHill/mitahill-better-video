@@ -36,15 +36,20 @@ class FakeDb:
         task = self.tasks.get(task_id)
         return dict(task) if task else None
 
-    def update_task_params(self, task_id, params):
+    def get_chain_children(self, task_id):
+        return []
+
+    def release_waiting_chain_task(self, task_id, params, video_info):
         self.params_writes[task_id] = params
-
-    def update_task_video_info(self, task_id, video_info):
         self.video_info_writes[task_id] = video_info
+        return self.update_task_status(task_id, "PENDING", expected_status="WAITING")
 
-    def update_task_status(self, task_id, status, progress=None, message=None):
+    def update_task_status(self, task_id, status, progress=None, message=None, *, expected_status=None):
+        if expected_status is not None and self.tasks[task_id]["status"] != expected_status:
+            return False
         self.status_writes.append((task_id, status, message))
         self.tasks[task_id]["status"] = status
+        return True
 
 
 def make_task(task_id, category, status, step, next_id=None, result_path=None):
@@ -257,6 +262,117 @@ class ChainDatabaseTests(unittest.TestCase):
                 "127.0.0.1", self.root / "output", self.root / "upload", logging.getLogger("test"),
             )
 
+    def _post_dag(self, links, categories=None):
+        categories = categories or {}
+        node_ids = dict.fromkeys(target for _, target in links)
+        graph = {
+            "nodes": [{"id": node_id, "category": categories.get(node_id, "convert")} for node_id in node_ids],
+            "edges": [{"source": source, "target": target} for source, target in links],
+        }
+        with (
+            patch.object(config, "TRANSCRIPTION_LITE", False),
+            patch.multiple(chains, OUTPUT_ROOT=self.root / "output", UPLOAD_ROOT=self.root / "upload"),
+            patch("app.src.Api.services.uploads.ffprobe_info", return_value=dict(FAKE_PROBE)),
+            patch("app.src.Utils.media_items.ffprobe_info", return_value=dict(FAKE_PROBE)),
+        ):
+            return create_app().test_client().post("/api/chains", data={
+                "file": (io.BytesIO(b"source"), "source.mp4"),
+                "graph": json.dumps(graph),
+            })
+
+    def _complete_parent(self, task_id):
+        result = self.root / "result.mp4"
+        result.write_bytes(b"result")
+        db.update_task_result(task_id, result)
+        db.update_task_status(task_id, "COMPLETED", progress=100)
+        return result
+
+    def test_dag_fans_out_from_input_and_processing_node(self):
+        response = self._post_dag([("input", "a"), ("input", "b"), ("a", "c"), ("a", "d")])
+        self.assertEqual(response.status_code, 201, response.json)
+        a, b, c, d = response.json["task_ids"]
+        self.assertEqual(response.json["node_task_map"], dict(zip("abcd", (a, b, c, d))))
+        self.assertEqual([db.get_task(i)["status"] for i in (a, b, c, d)],
+                         ["PENDING", "PENDING", "WAITING", "WAITING"])
+        self.assertEqual([row["task_id"] for row in db.list_batch_items(response.json["chain_id"])], [a, b, c, d])
+        self.assertEqual(db.get_chain_children(a), [c, d])
+        self.assertEqual(db.get_chain_parents(d), [a])
+        self.assertIsNone(db.get_task(a)["chain_next_task_id"])
+
+        source_a, source_b = [
+            Path(json.loads(db.get_task(i)["video_info"])["upload_path"]) for i in (a, b)
+        ]
+        self.assertNotEqual(source_a, source_b)
+        self.assertTrue(source_a.samefile(source_b))
+        source_a.unlink()
+        self.assertEqual(source_b.read_bytes(), b"source")
+
+        result = self._complete_parent(a)
+        with patch("app.src.Utils.media_items.ffprobe_info", return_value=dict(FAKE_PROBE)):
+            chain.recover_chains()
+            chain.advance_chain(a)
+        for task_id in (c, d):
+            task = db.get_task(task_id)
+            self.assertEqual(task["status"], "PENDING")
+            self.assertEqual(json.loads(task["task_params"])["video_files"][0]["upload_path"], str(result))
+
+    def test_failed_dag_branch_propagates_without_affecting_sibling(self):
+        response = self._post_dag([("input", "a"), ("a", "b"), ("a", "c"), ("b", "d"), ("c", "e")])
+        self.assertEqual(response.status_code, 201, response.json)
+        a, b, c, d, e = response.json["task_ids"]
+        self._complete_parent(a)
+        with patch("app.src.Utils.media_items.ffprobe_info", return_value=dict(FAKE_PROBE)):
+            chain.advance_chain(a)
+        db.update_task_status(b, "FAILED")
+        chain.advance_chain(b)
+        self.assertEqual([db.get_task(i)["status"] for i in (b, c, d, e)],
+                         ["FAILED", "PENDING", "FAILED", "WAITING"])
+
+    def test_cancel_dag_parent_and_batch(self):
+        response = self._post_dag([("input", "a"), ("input", "b"), ("a", "c"), ("a", "d"), ("d", "e")])
+        self.assertEqual(response.status_code, 201, response.json)
+        a, b, c, d, e = response.json["task_ids"]
+        db.update_task_status(c, "PENDING")
+        admin.cancel_task(a)
+        self.assertEqual([db.get_task(i)["status"] for i in (a, b, c, d, e)],
+                         ["FAILED", "PENDING", "FAILED", "FAILED", "FAILED"])
+        self.assertEqual(admin.cancel_batch(response.json["chain_id"])["canceled_task_ids"], [b])
+        self.assertEqual(db.get_task(b)["status"], "FAILED")
+
+    def test_dag_rejects_invalid_links(self):
+        for links, categories, error in (
+            ([("b", "a"), ("a", "b")], {}, "循环"),
+            ([("input", "a"), ("input", "b"), ("a", "b")], {}, "汇合"),
+            ([("input", "a"), ("a", "b")], {"a": "transcribe"}, "下游处理"),
+            ([("missing", "a")], {}, "已存在"),
+            ([("input", "a"), ("input", "a")], {}, "重复连线"),
+            ([("input", str(i)) for i in range(9)], {}, "最多 8"),
+        ):
+            with self.subTest(links=links):
+                response = self._post_dag(links, categories)
+                self.assertEqual(response.status_code, 400, response.json)
+                self.assertIn(error, response.json["error"])
+        self.assertFalse((self.root / "output").exists())
+
+    def test_dag_edge_insert_failure_rolls_back_records_and_directories(self):
+        add_edge = db.add_chain_edge
+
+        def insert(parent, child, **kwargs):
+            add_edge(parent, child, **kwargs)
+            raise RuntimeError("injected edge failure")
+
+        with patch.object(db, "add_chain_edge", side_effect=insert):
+            response = self._post_dag([("input", "a"), ("a", "b")])
+        self.assertEqual(response.status_code, 500)
+        conn = db.get_connection()
+        try:
+            for table in ("task_queue", "task_batches", "task_batch_items", "task_chain_edges"):
+                self.assertEqual(conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0], 0)
+        finally:
+            conn.close()
+        self.assertEqual(list((self.root / "output").iterdir()), [])
+        self.assertEqual(list((self.root / "upload").iterdir()), [])
+
     def test_worker_cannot_see_first_step_until_whole_chain_is_committed(self):
         create_task = db.create_task
         def insert(*args, **kwargs):
@@ -291,6 +407,7 @@ class ChainDatabaseTests(unittest.TestCase):
                 "steps": json.dumps(steps),
             })
             self.assertEqual(response.status_code, 201, response.json)
+            self.assertEqual(set(response.json), {"chain_id", "task_ids"})
             enhance_id, transcribe_id = response.json["task_ids"]
             enhance_params = json.loads(db.get_task(enhance_id)["task_params"])
             self.assertEqual(enhance_params["model_name"], "realesr-general-x4v3")

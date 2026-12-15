@@ -47,16 +47,32 @@
 
 ## POST /api/chains
 
-**Content-Type**：`multipart/form-data`。前端入口为「任务链」。NanoPi M6 版仅接受增强和转录步骤，转录须放在最后。参数与状态查询见 [任务链设计](TASK_CHAIN.md)。
+**Content-Type**：`multipart/form-data`。提交一个 `file`，并选择 `steps` 或 `graph`。同时提交时以 `graph` 为准。
 
-- `file`：必填，整条链的一个输入文件。
-- `steps`：必填，JSON 数组，每项为 `{"category": "enhance|convert|transcribe", "params": {...}}`；后续输入由后端使用上一步结果填充。
-- 最多五步；`transcribe` 只能是最后一步；非最后一步的 `convert` 只允许 `convert_mode=transcode`。`convert` 是保留的内部链步骤，独立转换提交接口已移除。
+- `steps` 是原有 JSON 数组，每项为 `{"category": "enhance|convert|transcribe", "params": {...}}`。最多五步，后续输入使用上一步的结果。
+- `graph` 是 JSON 对象，最多八个处理节点。每个节点的 `id` 必须唯一，`input` 是上传文件的保留 ID。每个处理节点恰好有一条入边，允许多个节点使用同一个上游输入。
 
-成功返回 **201**：
+`graph` 示例：
 
 ```json
-{ "chain_id": "9500", "task_ids": ["0123", "0124"] }
+{
+  "nodes": [
+    { "id": "sr", "category": "enhance", "params": { "upscale": 4 } },
+    { "id": "asr", "category": "transcribe", "params": {} }
+  ],
+  "edges": [
+    { "source": "input", "target": "sr" },
+    { "source": "input", "target": "asr" }
+  ]
+}
+```
+
+转录只能作为分支末步。有下游的转换节点仅支持 `convert_mode=transcode`。NanoPi M6 版接受增强和转录节点。参数与调度规则见 [任务链设计](TASK_CHAIN.md)。
+
+成功返回 **201**。提交 `steps` 时返回 `chain_id` 和 `task_ids`。提交 `graph` 时额外返回节点映射：
+
+```json
+{ "chain_id": "9500", "task_ids": ["0123", "0124"], "node_task_map": { "sr": "0123", "asr": "0124" } }
 ```
 
 通过批次接口查询和下载，整条取消使用 `POST /api/admin/batches/<chain_id>/cancel`。

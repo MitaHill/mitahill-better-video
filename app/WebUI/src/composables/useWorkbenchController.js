@@ -9,7 +9,7 @@ import { useWorkbenchSubmission } from "./workbench/useWorkbenchSubmission";
 import { useWorkbenchTheme } from "./workbench/useWorkbenchTheme";
 import { useTranscribeLowDataMode } from "./workbench/useTranscribeLowDataMode";
 import { useWorkbenchUploads } from "./workbench/useWorkbenchUploads";
-import { useTaskChain } from "./workbench/useTaskChain";
+import { useWorkflowGraph } from "./workbench/useWorkflowGraph";
 import { parseJsonSafe } from "./workbench/utils";
 
 export const useWorkbenchController = () => {
@@ -76,7 +76,7 @@ export const useWorkbenchController = () => {
     enforceCategory,
   });
 
-  const chain = useTaskChain({ transcriptionRuntimeConfig });
+  const chain = useWorkflowGraph({ transcriptionRuntimeConfig });
 
   const { enableLowData, prepareUploadFiles } = useTranscribeLowDataMode({
     transcribeForm,
@@ -149,9 +149,6 @@ export const useWorkbenchController = () => {
     if (!TRANSCRIPTION_LITE && !convertForm.watermarkTimeline.length) {
       addWatermarkSegment();
     }
-    if (!chain.chainSteps.length) {
-      chain.addStep("enhance");
-    }
     fetchConstraints();
     initRealtime();
   });
@@ -159,6 +156,15 @@ export const useWorkbenchController = () => {
   watch(activeCategory, (category) => {
     if (TRANSCRIPTION_LITE && ["transcribe", "chain"].includes(category)) fetchTranscriptionRuntimeConfig();
   });
+
+  watch(
+    [() => chain.inputFile?.value, () => chain.nodes?.value?.length, () => chain.edges?.value?.length],
+    () => {
+      if (activeCategory.value === "chain" && submitError.value) {
+        submitError.value = "";
+      }
+    }
+  );
 
   onUnmounted(() => {
     disposeTheme();

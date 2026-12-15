@@ -60,17 +60,10 @@
   has exited.
 
 ## Task Chain
-- 一条任务链就是一个 `batch_category = "chain"` 的批次，每一步是一条普通的
-  `task_queue` 记录，靠 `chain_step` 排序、`chain_next_task_id` 单向推进。
-- 还没轮到的步骤停在 `WAITING`。`get_next_task_atomic()` 只取 `PENDING`，所以
-  调度器不用改，也不会提前拾取。
-- 推进在 Worker：任务进程退出后 `Worker/chain.py:advance_chain()` 把上一步的
-  `result_path` 填进下一步的参数再放行，失败则把下游还在 `WAITING` 的步骤一次
-  性终止。任务进程只管自己那一步。
-- 每步仍是独立进程，显存照旧随进程退出释放；链只是把串行排得更长，不并行。
-- 产物不合法（压缩包、字幕接给视频步骤、文件不存在）时明确失败，不做兜底转换。
-- 前端「链式」页签暂时隐藏，功能搁置；后端接口、页面和测试都保留。
-- 规则和取舍见 [任务链设计](TASK_CHAIN.md)。
+
+- 一条任务链是一个 `batch_category = "chain"` 的批次。处理节点按 `chain_step` 排序，DAG 的依赖存入 `task_chain_edges`，线性步骤沿用 `chain_next_task_id`。
+- Worker 只领取 `PENDING`。一个父任务完成时，`advance_chain()` 检查产物并释放所有就绪子节点。失败仅传播给该分支的后继。
+- Vue Flow 画布支持一个输入或处理节点连接多个后继。每个处理节点仍通过独立的任务进程串行执行。详见 [任务链设计](TASK_CHAIN.md)。
 
 ## WebUI Module Layout
 - `app/WebUI/src/pages/WorkbenchPage.vue`: page shell only (layout + component assembly).

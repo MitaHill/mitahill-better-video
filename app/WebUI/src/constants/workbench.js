@@ -12,7 +12,7 @@ export const CATEGORY_PATH = Object.freeze({
 export const CATEGORY_TABS = Object.freeze([
   { key: "enhance", label: "增强" },
   { key: "transcribe", label: "转录" },
-  { key: "chain", label: "任务链" },
+  { key: "chain", label: "工作流" },
   { key: "admin", label: "管理" },
 ]);
 

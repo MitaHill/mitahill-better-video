@@ -1,12 +1,9 @@
-"""任务链创建。
-
-一条链就是一个 `batch_category = "chain"` 的批次，每一步是一条普通任务记录。
-建链时把所有步骤一次性插好：第一步是 PENDING，后面的停在 WAITING，输入字段
-留空，等 Worker 把上一步的产物填进来。这样推进逻辑不需要再建任务，也不用碰
-上传层。
-"""
+"""将线性步骤或工作流图原子写入同一个任务批次。"""
 
 import json
+import shutil
+from collections import deque
+from pathlib import Path
 
 from app.src.Config import settings as config
 from app.src.Database import core as db
@@ -25,6 +22,7 @@ from ..task_parsers import (
 from .uploads import cleanup_task_dirs, new_task_dirs, save_uploaded_files
 
 CHAIN_MAX_STEPS = 5
+DAG_MAX_NODES = 8
 
 _PARSERS = {
     "enhance": parse_enhance_task_params,
@@ -83,81 +81,184 @@ def _validate_steps(steps):
     return None
 
 
-def create_chain(upload, steps, client_ip, output_root, upload_root, logger):
-    err = _validate_steps(steps)
-    if err:
-        return None, None, err
+def _order_dag(graph):
+    nodes = graph.get("nodes") if isinstance(graph, dict) else None
+    if not isinstance(nodes, list) or not nodes:
+        return None, None, "graph.nodes 必须是非空数组"
+    if len(nodes) > DAG_MAX_NODES:
+        return None, None, f"工作流最多 {DAG_MAX_NODES} 个处理节点"
 
-    parsed_steps = []
-    for step in steps:
-        category = str(step.get("category")).strip().lower()
+    nodes_by_id = {}
+    for node in nodes:
+        node_id = node.get("id") if isinstance(node, dict) else None
+        if not isinstance(node_id, str) or not node_id.strip() or node_id == "input":
+            return None, None, "处理节点必须有非空的字符串 ID，且不能使用保留 ID input"
+        if node_id in nodes_by_id:
+            return None, None, f"节点 ID 重复：{node_id}"
+        category = str(node.get("category") or "").strip().lower()
+        if category not in _PARSERS:
+            return None, None, f"节点 {node_id} 的类别 {category or '(空)'} 不支持"
+        if config.TRANSCRIPTION_LITE and category == "convert":
+            return None, None, f"节点 {node_id} 不支持转换：NanoPi M6 版只支持转录与视频超分增强任务"
+        if node.get("params") is not None and not isinstance(node["params"], dict):
+            return None, None, f"节点 {node_id} 的 params 必须是对象"
+        nodes_by_id[node_id] = node
+
+    edges = graph.get("edges")
+    if not isinstance(edges, list):
+        return None, None, "graph.edges 必须是数组"
+
+    children = {node_id: [] for node_id in nodes_by_id}
+    children["input"] = []
+    parents = {node_id: [] for node_id in nodes_by_id}
+    for edge in edges:
+        source = edge.get("source") if isinstance(edge, dict) else None
+        target = edge.get("target") if isinstance(edge, dict) else None
+        if (not isinstance(source, str) or not isinstance(target, str)
+                or source not in children or target not in parents):
+            return None, None, "连线必须从输入或处理节点指向已存在的处理节点"
+        if source in parents[target]:
+            return None, None, f"重复连线：{source} → {target}"
+        children[source].append(target)
+        parents[target].append(source)
+
+    indegree = {node_id: len(sources) for node_id, sources in parents.items()}
+    queue = deque(["input", *(node_id for node_id, degree in indegree.items() if degree == 0)])
+    ordered = []
+    while queue:
+        source = queue.popleft()
+        if source != "input":
+            ordered.append(source)
+        for target in children[source]:
+            indegree[target] -= 1
+            if indegree[target] == 0:
+                queue.append(target)
+
+    if len(ordered) != len(nodes):
+        return None, None, "工作流存在循环连线，无法执行"
+    for node_id in ordered:
+        if not parents[node_id]:
+            return None, None, f"节点 {node_id} 缺少上游输入"
+        if len(parents[node_id]) > 1:
+            return None, None, f"节点 {node_id} 不支持多路汇合输入"
+        if children[node_id]:
+            node = nodes_by_id[node_id]
+            category = str(node["category"]).strip().lower()
+            if category == "transcribe":
+                return None, None, f"转录节点 {node_id} 不能连接下游处理节点"
+            if category == "convert":
+                mode = str((node.get("params") or {}).get("convert_mode") or "transcode").strip().lower()
+                if mode != "transcode":
+                    return None, None, f"节点 {node_id} 的转换模式 {mode} 会产出多个文件，只能作为分支末步"
+
+    return [(node_id, nodes_by_id[node_id]) for node_id in ordered], {
+        node_id: sources[0] for node_id, sources in parents.items()
+    }, None
+
+
+def _parse_steps(ordered, *, is_dag):
+    parsed = []
+    for index, (node_id, step) in enumerate(ordered, 1):
+        category = str(step["category"]).strip().lower()
         form = _as_form(step.get("params"))
         if config.TRANSCRIPTION_LITE and category == "transcribe":
             params, err = apply_transcription_form_params(form)
             if not err:
                 err = validate_transcription_backend_guard(params) or validate_translation_provider_guard(params)
             if err:
-                return None, None, f"第 {len(parsed_steps) + 1} 步：{err}"
+                label = f"节点 {node_id}" if is_dag else f"第 {index} 步"
+                return None, f"{label}：{err}"
         else:
             params = _PARSERS[category](form)
-        parsed_steps.append((category, params))
+        parsed.append((node_id, category, params))
+    return parsed, None
 
-    # 目录先占位再建记录：task_id 的可用性同时看数据库和 run 目录，全部分配完才
-    # 能把 chain_next_task_id 串起来。任意阶段失败时回滚已创建的目录。
+
+def create_chain(upload, steps, client_ip, output_root, upload_root, logger):
+    err = _validate_steps(steps)
+    if err:
+        return None, None, err
+    ordered = list(enumerate(steps))
+    parsed, err = _parse_steps(ordered, is_dag=False)
+    if err:
+        return None, None, err
+    parents = {index: index - 1 if index else "input" for index, _ in ordered}
+    result, err = _store_chain(upload, parsed, parents, client_ip, output_root, upload_root, logger, is_dag=False)
+    if err:
+        return None, None, err
+    return result["chain_id"], result["task_ids"], None
+
+
+def create_dag_chain(upload, graph, client_ip, output_root, upload_root, logger):
+    ordered, parents, err = _order_dag(graph)
+    if err:
+        return None, err
+    parsed, err = _parse_steps(ordered, is_dag=True)
+    if err:
+        return None, err
+    return _store_chain(upload, parsed, parents, client_ip, output_root, upload_root, logger, is_dag=True)
+
+
+def _store_chain(upload, parsed, parents, client_ip, output_root, upload_root, logger, *, is_dag):
     allocated = []
     committed = False
     try:
-        for _ in parsed_steps:
+        for _ in parsed:
             allocated.append(new_task_dirs(output_root, upload_root))
 
-        first_task_id, _first_run_dir, first_upload_dir = allocated[0]
-        media_dir = first_upload_dir / "media"
+        media_dir = allocated[0][2] / "media"
         media_dir.mkdir(parents=True, exist_ok=True)
         saved, err = save_uploaded_files([upload], media_dir)
         if err:
-            return None, None, err
+            return None, err
         if not saved:
-            return None, None, "没有可用的输入文件"
+            return None, "没有可用的输入文件"
 
-        first_category, first_params = parsed_steps[0]
-        first_params, first_video_info = apply_media_input(
-            first_category, first_params, saved[0]["upload_path"]
-        )
-        if first_category == "enhance" and first_params.get("input_type") == "Video":
-            codec = str(first_video_info.get("video_codec") or "").lower()
-            if codec not in _ALLOWED_ENHANCE_CODECS:
-                return None, None, "仅支持 H.264/H.265/MPEG2 视频编码。"
+        source = Path(saved[0]["upload_path"])
+        tasks = []
+        node_task_map = {}
+        for index, (node_id, category, params) in enumerate(parsed):
+            task_id, _, upload_dir = allocated[index]
+            node_task_map[node_id] = task_id
+            status, video_info = "WAITING", {}
+            if parents[node_id] == "input":
+                root_source = source
+                if index:
+                    # 同一份上传内容，每个根任务拥有自己的路径，删除兄弟任务时仍可读取。
+                    root_source = upload_dir / "media" / source.name
+                    root_source.parent.mkdir(parents=True, exist_ok=True)
+                    try:
+                        root_source.hardlink_to(source)
+                    except OSError:
+                        shutil.copy2(source, root_source)
+                params, video_info = apply_media_input(category, params, root_source)
+                if category == "enhance" and params.get("input_type") == "Video":
+                    codec = str(video_info.get("video_codec") or "").lower()
+                    if codec not in _ALLOWED_ENHANCE_CODECS:
+                        return None, "仅支持 H.264/H.265/MPEG2 视频编码。"
+                status = "PENDING"
+            tasks.append((task_id, category, params, video_info, status))
 
-        task_ids = [item[0] for item in allocated]
-        # 首步与后继、批次关系一起提交，Worker 不能读到半条链。
+        task_ids = list(node_task_map.values())
         conn = db.get_connection()
         try:
             with conn:
                 conn.execute("BEGIN IMMEDIATE")
                 chain_id = db.create_batch("chain", connection=conn)
-                for index, (category, params) in enumerate(parsed_steps):
-                    task_id = task_ids[index]
-                    next_task_id = task_ids[index + 1] if index + 1 < len(task_ids) else None
-                    if index == 0:
-                        params, video_info = first_params, first_video_info
-                        status = "PENDING"
-                    else:
-                        video_info = {}
-                        status = "WAITING"
+                for index, (task_id, category, params, video_info, status) in enumerate(tasks):
+                    next_task_id = task_ids[index + 1] if not is_dag and index + 1 < len(task_ids) else None
                     db.create_task(
-                        task_id,
-                        client_ip,
-                        params,
-                        video_info,
-                        task_category=category,
-                        status=status,
-                        chain_step=index,
-                        chain_next_task_id=next_task_id,
-                        connection=conn,
+                        task_id, client_ip, params, video_info,
+                        task_category=category, status=status, chain_step=index,
+                        chain_next_task_id=next_task_id, connection=conn,
                     )
                     db.add_batch_item(
                         chain_id, task_id, category, item_label=f"{index + 1}.{category}", connection=conn
                     )
+                if is_dag:
+                    for node_id, parent in parents.items():
+                        if parent != "input":
+                            db.add_chain_edge(node_task_map[parent], node_task_map[node_id], connection=conn)
             committed = True
         finally:
             conn.close()
@@ -166,5 +267,5 @@ def create_chain(upload, steps, client_ip, output_root, upload_root, logger):
             for _task_id, run_dir, upload_dir in allocated:
                 cleanup_task_dirs(run_dir, upload_dir)
 
-    logger.info("Chain %s created with steps %s", chain_id, task_ids)
-    return chain_id, task_ids, None
+    logger.info("Chain %s created with tasks %s", chain_id, task_ids)
+    return {"chain_id": chain_id, "task_ids": task_ids, "node_task_map": node_task_map}, None

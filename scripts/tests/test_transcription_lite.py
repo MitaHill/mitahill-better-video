@@ -121,6 +121,34 @@ class TranscriptionLiteTests(unittest.TestCase):
         self.assertIn("配置可用翻译提供器", response.json["error"])
         self.assertEqual(db.get_unfinished_tasks(), [])
 
+    def test_dag_applies_lite_guards_to_each_root(self):
+        self.client.put("/api/admin/config/transcription-sources", json={
+            "elevenlabs": {"api_key": "fixture-key"}, "translation": {"provider": "none"},
+        })
+        for node, error in (
+            ({"category": "convert"}, "NanoPi M6 版只支持"),
+            ({"category": "transcribe", "params": {"transcription_backend": "unknown"}}, "不支持的转录引擎"),
+            ({"category": "transcribe"}, "Whisper 模型尚未安装"),
+            ({"category": "transcribe", "params": {
+                "transcription_backend": "elevenlabs", "translate_to": "zh",
+            }}, "配置可用翻译提供器"),
+        ):
+            with self.subTest(node=node):
+                response = self.client.post("/api/chains", data={
+                    "file": (io.BytesIO(b"source"), "source.mp4"),
+                    "graph": json.dumps({
+                        "nodes": [
+                            {"id": "first", "category": "transcribe", "params": {"transcription_backend": "elevenlabs"}},
+                            {"id": "second", **node},
+                        ],
+                        "edges": [{"source": "input", "target": node_id} for node_id in ("first", "second")],
+                    }),
+                })
+                self.assertEqual(response.status_code, 400, response.json)
+                self.assertIn("second", response.json["error"])
+                self.assertIn(error, response.json["error"])
+        self.assertEqual(db.get_unfinished_tasks(), [])
+
     def test_saved_config_overrides_env_and_supports_keyless_translation(self):
         with patch.multiple(
             config,

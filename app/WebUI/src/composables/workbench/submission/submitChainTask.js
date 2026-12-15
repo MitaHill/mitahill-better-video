@@ -22,7 +22,11 @@ export const submitChainTask = async (ctx) => {
   const payload = chain.buildChainPayload();
   const data = new FormData();
   data.append("file", payload.file);
-  data.append("steps", JSON.stringify(payload.steps));
+  if (payload.graph) {
+    data.append("graph", JSON.stringify(payload.graph));
+  } else {
+    data.append("steps", JSON.stringify(payload.steps));
+  }
 
   const res = await fetch("/api/chains", { method: "POST", body: data });
   if (!res.ok) {

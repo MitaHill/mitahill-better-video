@@ -1,16 +1,8 @@
-"""任务链推进。
-
-链上的每一步都是一条普通任务记录，靠 `chain_next_task_id` 单向串起来，还没轮到
-的步骤停在 `WAITING`，不会被 `get_next_task_atomic()` 取走。Worker 在一步结束后
-调用 `advance_chain()`：成功就把产物交给下一步并放行，失败就把下游整条标记失败，
-不让 WAITING 步骤挂死。
-
-推进逻辑放在 Worker 而不是任务进程里：任务进程只负责自己那一步，排队和衔接是
-Worker 的职责。
-"""
+"""释放已就绪的任务链后继，并传播分支失败。"""
 
 import json
 import logging
+from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -32,9 +24,6 @@ ACCEPTED_SUFFIXES = {
     "convert": VIDEO_SUFFIXES,
     "transcribe": VIDEO_SUFFIXES | AUDIO_SUFFIXES,
 }
-
-# 防御环状的 chain_next_task_id，正常链远短于这个数
-_MAX_CHAIN_WALK = 32
 
 
 def _emit(task_id, category, status, progress, message, stage):
@@ -72,69 +61,63 @@ def _resolve_source(prev_task, next_task):
     return path, None
 
 
+def _child_ids(task):
+    children = db.get_chain_children(task["task_id"])
+    legacy_next = task.get("chain_next_task_id")
+    return children or ([legacy_next] if legacy_next else [])
+
+
 def _fail_step(task, message):
     task_id = task["task_id"]
-    db.update_task_status(task_id, "FAILED", progress=task.get("progress") or 0, message=message)
-    _emit(task_id, task.get("task_category"), "FAILED", task.get("progress") or 0, message, "failed")
+    progress = task.get("progress") or 0
+    if db.update_task_status(task_id, "FAILED", progress=progress, message=message, expected_status="WAITING"):
+        _emit(task_id, task.get("task_category"), "FAILED", progress, message, "failed")
 
 
 def _fail_downstream(task, reason):
-    """上游失败后，把后面还在等待的步骤一次性终止。"""
-    current = task
-    for _ in range(_MAX_CHAIN_WALK):
-        next_id = str(current.get("chain_next_task_id") or "").strip()
-        if not next_id:
-            return
-        nxt = db.get_task(next_id)
-        if not nxt:
-            return
-        status = str(nxt.get("status") or "").upper()
-        if status == "WAITING":
-            _fail_step(nxt, reason)
-        elif status != "FAILED":
-            return
-        current = nxt
-    logger.warning("Chain walk from task %s exceeded %s steps, stopping.", task["task_id"], _MAX_CHAIN_WALK)
+    seen = {task["task_id"]}
+    queue = deque(_child_ids(task))
+    while queue:
+        child_id = queue.popleft()
+        if child_id in seen:
+            continue
+        seen.add(child_id)
+        child = db.get_task(child_id)
+        if not child:
+            continue
+        if child.get("status") == "WAITING":
+            _fail_step(child, reason)
+        queue.extend(_child_ids(child))
 
 
-def _promote_next(task):
-    next_id = str(task.get("chain_next_task_id") or "").strip()
-    if not next_id:
+def _promote_child(task, child_id):
+    child = db.get_task(child_id)
+    if not child:
+        logger.warning("Chain step %s points at missing task %s.", task["task_id"], child_id)
         return
-    nxt = db.get_task(next_id)
-    if not nxt:
-        logger.warning("Chain step %s points at missing task %s.", task["task_id"], next_id)
-        return
-    status = str(nxt.get("status") or "").upper()
+    status = child.get("status")
     if status == "FAILED":
-        _fail_downstream(nxt, "上游步骤失败，已跳过")
+        _fail_downstream(child, "上游步骤失败，已跳过")
         return
     if status != "WAITING":
-        # 已经推进过（或已被取消），推进保持幂等
         return
 
-    source, err = _resolve_source(task, nxt)
-    if err:
-        logger.error("Chain step %s cannot start: %s", next_id, err)
-        _fail_step(nxt, err)
-        _fail_downstream(nxt, f"上游步骤失败：{err}")
-        return
-
-    try:
-        params = json.loads(nxt.get("task_params") or "{}")
-        if not isinstance(params, dict):
-            raise ValueError("task_params must be a JSON object")
-        params, video_info = apply_media_input(str(nxt.get("task_category") or "enhance").lower(), params, source)
-        db.update_task_params(next_id, params)
-        db.update_task_video_info(next_id, video_info)
-        # 走 update_task_status 是有意的：链被取消时它会把状态直接写成 FAILED，
-        # 等于自动拦下推进，不需要再判断一次取消标记。
-        db.update_task_status(next_id, "PENDING", 0, "Waiting to start")
-        logger.info("Chain step %s released with input %s", next_id, source)
-    except Exception as exc:
-        logger.error("Chain step %s failed during promotion: %s", next_id, exc, exc_info=True)
-        _fail_step(nxt, f"链步骤推进失败：{exc}")
-        _fail_downstream(nxt, f"上游步骤推进失败：{exc}")
+    source, err = _resolve_source(task, child)
+    if not err:
+        try:
+            params = json.loads(child.get("task_params") or "{}")
+            if not isinstance(params, dict):
+                raise ValueError("task_params must be a JSON object")
+            category = str(child.get("task_category") or "enhance").lower()
+            params, video_info = apply_media_input(category, params, source)
+            if db.release_waiting_chain_task(child_id, params, video_info):
+                logger.info("Chain step %s released with input %s", child_id, source)
+            return
+        except Exception as exc:
+            err = f"链步骤推进失败：{exc}"
+    logger.error("Chain step %s cannot start: %s", child_id, err)
+    _fail_step(child, err)
+    _fail_downstream(child, f"上游步骤失败：{err}")
 
 
 def advance_chain(task_id):
@@ -146,7 +129,8 @@ def advance_chain(task_id):
         status = str(task.get("status") or "").upper()
         step_no = int(task.get("chain_step") or 0) + 1
         if status == "COMPLETED":
-            _promote_next(task)
+            for child_id in _child_ids(task):
+                _promote_child(task, child_id)
         elif status == "FAILED":
             _fail_downstream(task, f"上游第 {step_no} 步失败，已跳过")
     except Exception as exc:

@@ -150,6 +150,13 @@ def init_db():
         )
         c.execute("CREATE INDEX IF NOT EXISTS idx_task_batch_items_batch ON task_batch_items(batch_id)")
         c.execute("CREATE INDEX IF NOT EXISTS idx_task_batch_items_task ON task_batch_items(task_id)")
+        c.execute(
+            """CREATE TABLE IF NOT EXISTS task_chain_edges
+               (parent_task_id TEXT NOT NULL REFERENCES task_queue(task_id) ON DELETE CASCADE,
+                child_task_id TEXT NOT NULL REFERENCES task_queue(task_id) ON DELETE CASCADE,
+                PRIMARY KEY (parent_task_id, child_task_id))"""
+        )
+        c.execute("CREATE INDEX IF NOT EXISTS idx_task_chain_edges_child ON task_chain_edges(child_task_id)")
         conn.commit()
         conn.close()
         from . import app_logs
@@ -294,7 +301,7 @@ def delete_batch(batch_id):
     conn.commit()
     conn.close()
 
-def update_task_status(task_id, status, progress=None, message=None):
+def update_task_status(task_id, status, progress=None, message=None, *, expected_status=None):
     logger.debug(f"Updating Task {task_id}: {status} ({progress}%) - {message}")
     conn = get_connection()
     c = conn.cursor()
@@ -324,8 +331,13 @@ def update_task_status(task_id, status, progress=None, message=None):
         params.append(task_id)
 
         sql = f"UPDATE task_queue SET {', '.join(updates)} WHERE task_id = ?"
+        if expected_status is not None:
+            sql += " AND status = ?"
+            params.append(expected_status)
         c.execute(sql, params)
         conn.commit()
+        if expected_status is not None:
+            return c.rowcount > 0
     except Exception:
         conn.rollback()
         raise
@@ -623,8 +635,7 @@ def _ensure_columns(conn):
         c.execute("ALTER TABLE task_queue ADD COLUMN task_category TEXT DEFAULT 'enhance'")
     if "result_path" not in columns:
         c.execute("ALTER TABLE task_queue ADD COLUMN result_path TEXT")
-    # 任务链：chain_step 为空表示普通任务，链上的步骤按 chain_step 排序、按
-    # chain_next_task_id 单向推进。
+    # chain_step 为空表示普通任务。线性链通过 chain_next_task_id 兼容旧记录。
     if "chain_step" not in columns:
         c.execute("ALTER TABLE task_queue ADD COLUMN chain_step INTEGER")
     if "chain_next_task_id" not in columns:
@@ -643,16 +654,73 @@ def get_unfinished_tasks():
     return [dict(row) for row in rows]
 
 
+def add_chain_edge(parent_task_id, child_task_id, connection=None):
+    conn = connection if connection is not None else get_connection()
+    try:
+        conn.execute(
+            "INSERT INTO task_chain_edges (parent_task_id, child_task_id) VALUES (?, ?)",
+            (parent_task_id, child_task_id),
+        )
+        if connection is None:
+            conn.commit()
+    finally:
+        if connection is None:
+            conn.close()
+
+
+def get_chain_children(task_id):
+    conn = get_connection()
+    try:
+        return [row[0] for row in conn.execute(
+            "SELECT child_task_id FROM task_chain_edges WHERE parent_task_id = ? ORDER BY child_task_id",
+            (task_id,),
+        )]
+    finally:
+        conn.close()
+
+
+def get_chain_parents(task_id):
+    conn = get_connection()
+    try:
+        return [row[0] for row in conn.execute(
+            "SELECT parent_task_id FROM task_chain_edges WHERE child_task_id = ? ORDER BY parent_task_id",
+            (task_id,),
+        )]
+    finally:
+        conn.close()
+
+
+def release_waiting_chain_task(task_id, task_params, video_info):
+    conn = get_connection()
+    try:
+        with conn:
+            cursor = conn.execute(
+                """UPDATE task_queue
+                   SET task_params = ?, video_info = ?, status = 'PENDING', progress = 0,
+                       message = 'Waiting to start', updated_at = ?
+                   WHERE task_id = ? AND status = 'WAITING'
+                     AND NOT EXISTS (SELECT 1 FROM task_control
+                                     WHERE task_id = ? AND cancel_requested = 1)""",
+                (json.dumps(task_params, ensure_ascii=False), json.dumps(video_info, ensure_ascii=False),
+                 datetime.datetime.now(), task_id, task_id),
+            )
+            return cursor.rowcount > 0
+    finally:
+        conn.close()
+
+
 def list_chain_tasks_to_advance():
     """已结束但下游可能还没推进的链步骤，供 Worker 启动时补一次推进。"""
     conn = get_connection()
     conn.row_factory = sqlite3.Row
     c = conn.cursor()
     c.execute(
-        """SELECT * FROM task_queue
+        """SELECT * FROM task_queue tq
            WHERE chain_step IS NOT NULL
-             AND chain_next_task_id IS NOT NULL
-             AND status IN ('COMPLETED', 'FAILED')"""
+             AND status IN ('COMPLETED', 'FAILED')
+             AND (chain_next_task_id IS NOT NULL OR EXISTS (
+                 SELECT 1 FROM task_chain_edges WHERE parent_task_id = tq.task_id
+             ))"""
     )
     rows = c.fetchall()
     conn.close()
@@ -678,18 +746,27 @@ def count_processing_tasks(exclude_task_id=None):
 def request_task_cancel(task_id, reason="已取消（管理员操作）"):
     safe_reason = str(reason or "已取消（管理员操作）").strip() or "已取消（管理员操作）"
     conn = get_connection()
-    c = conn.cursor()
-    c.execute(
-        """INSERT INTO task_control (task_id, cancel_requested, cancel_reason, updated_at)
-           VALUES (?, 1, ?, ?)
-           ON CONFLICT(task_id) DO UPDATE SET
-             cancel_requested = excluded.cancel_requested,
-             cancel_reason = excluded.cancel_reason,
-             updated_at = excluded.updated_at""",
-        (task_id, safe_reason, datetime.datetime.now()),
-    )
-    conn.commit()
-    conn.close()
+    try:
+        with conn:
+            now = datetime.datetime.now()
+            cursor = conn.execute(
+                """UPDATE task_queue SET status = 'FAILED', message = ?, updated_at = ?
+                   WHERE task_id = ? AND status NOT IN ('COMPLETED', 'FAILED')""",
+                (safe_reason, now, task_id),
+            )
+            if not cursor.rowcount:
+                return
+            conn.execute(
+                """INSERT INTO task_control (task_id, cancel_requested, cancel_reason, updated_at)
+                   VALUES (?, 1, ?, ?)
+                   ON CONFLICT(task_id) DO UPDATE SET
+                     cancel_requested = excluded.cancel_requested,
+                     cancel_reason = excluded.cancel_reason,
+                     updated_at = excluded.updated_at""",
+                (task_id, safe_reason, now),
+            )
+    finally:
+        conn.close()
 
 
 def clear_task_cancel_request(task_id):

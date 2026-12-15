@@ -37,12 +37,22 @@ def new_task_id(output_root=None, upload_root=None, reserved_task_id=None):
 
 
 def new_task_dirs(output_root, upload_root, reserved_task_id=None):
-    task_id = new_task_id(output_root=output_root, upload_root=upload_root, reserved_task_id=reserved_task_id)
-    run_dir = output_root / f"run_{task_id}"
-    run_dir.mkdir(parents=True, exist_ok=True)
-    upload_dir = upload_root / f"run_{task_id}"
-    upload_dir.mkdir(parents=True, exist_ok=True)
-    return task_id, run_dir, upload_dir
+    while True:
+        task_id = new_task_id(output_root=output_root, upload_root=upload_root, reserved_task_id=reserved_task_id)
+        run_dir = output_root / f"run_{task_id}"
+        try:
+            run_dir.mkdir(parents=True)
+        except FileExistsError:
+            if reserved_task_id:
+                raise RuntimeError(f"task id {task_id} is already in use") from None
+            continue
+        upload_dir = upload_root / f"run_{task_id}"
+        try:
+            upload_dir.mkdir(parents=True)
+        except Exception:
+            cleanup_task_dirs(run_dir)
+            raise
+        return task_id, run_dir, upload_dir
 
 
 def cleanup_task_dirs(*dirs):

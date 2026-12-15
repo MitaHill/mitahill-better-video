@@ -8,7 +8,38 @@
     />
 
     <section class="panel-grid">
-      <template v-if="activeCategory !== 'admin'">
+      <template v-if="activeCategory === 'chain'">
+        <WorkflowCanvasStudio
+          :workflow="chain"
+          :get-field-policy="getFieldPolicy"
+          :transcription-runtime-config="transcriptionRuntimeConfig"
+          :loading-submit="loading.submit"
+          :submit-error="submitError"
+          :submit-warnings="submitWarnings"
+          :submit-task="submitTask"
+          :status="status"
+        />
+
+        <TaskStatusPanel
+          style="grid-column: 1 / -1;"
+          :status-query="statusQuery"
+          :status="status"
+          :status-class="statusClass"
+          :progress-details="progressDetails"
+          :resolution="resolution"
+          :task-ids="taskIds"
+          :preview="preview"
+          :live="live"
+          :is-preview-supported="isPreviewSupported"
+          :param-rows="paramRows"
+          :status-error="statusError"
+          :fetch-status="fetchStatus"
+          :download-result="downloadResult"
+          @update:status-query="setStatusQuery"
+        />
+      </template>
+
+      <template v-else-if="activeCategory !== 'admin'">
         <TaskCreatePanel
           :active-category="activeCategory"
           :enhance-form="enhanceForm"
@@ -63,6 +94,7 @@
 import TaskCreatePanel from "../components/workbench/TaskCreatePanel.vue";
 import TaskStatusPanel from "../components/workbench/TaskStatusPanel.vue";
 import WorkbenchHeader from "../components/workbench/WorkbenchHeader.vue";
+import WorkflowCanvasStudio from "../components/workbench/workflow/WorkflowCanvasStudio.vue";
 import AdminPanel from "../components/admin/AdminPanel.vue";
 import { useWorkbenchController } from "../composables/useWorkbenchController";
 
