@@ -68,7 +68,7 @@ const applySerializedParams = (kind, state, params) => {
   }
 };
 
-export const useWorkflowGraph = ({ transcriptionRuntimeConfig }) => {
+export const useWorkflowGraph = ({ transcriptionRuntimeConfig, enhanceForm }) => {
   const nodes = ref([]);
   const edges = ref([]);
   const selectedNodeId = ref("");
@@ -92,10 +92,28 @@ export const useWorkflowGraph = ({ transcriptionRuntimeConfig }) => {
     node.data.state.transcribeForm.whisperModel = installed.includes(active) ? active : installed[0];
   };
 
+  const syncEnhanceNodeOptions = (node) => {
+    if (node?.data?.kind !== "enhance" || !node.data.state) return;
+    const codecs = enhanceForm?.outputCodecOptions;
+    if (!Array.isArray(codecs) || !codecs.length) return;
+    node.data.state.enhanceForm.outputCodecOptions = [...codecs];
+    if (!codecs.includes(node.data.state.enhanceForm.outputCodec)) {
+      node.data.state.enhanceForm.outputCodec = codecs[0];
+    }
+  };
+
   watch(
     () => transcriptionRuntimeConfig?.value,
     () => {
       nodes.value.forEach(syncTranscribeNodeModel);
+    },
+    { deep: true }
+  );
+
+  watch(
+    () => enhanceForm?.outputCodecOptions,
+    () => {
+      nodes.value.forEach(syncEnhanceNodeOptions);
     },
     { deep: true }
   );
@@ -114,6 +132,8 @@ export const useWorkflowGraph = ({ transcriptionRuntimeConfig }) => {
     };
     if (kind === "transcribe") {
       syncTranscribeNodeModel(node);
+    } else if (kind === "enhance") {
+      syncEnhanceNodeOptions(node);
     }
     return node;
   };

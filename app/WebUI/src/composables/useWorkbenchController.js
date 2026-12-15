@@ -76,7 +76,7 @@ export const useWorkbenchController = () => {
     enforceCategory,
   });
 
-  const chain = useWorkflowGraph({ transcriptionRuntimeConfig });
+  const chain = useWorkflowGraph({ transcriptionRuntimeConfig, enhanceForm });
 
   const { enableLowData, prepareUploadFiles } = useTranscribeLowDataMode({
     transcribeForm,
@@ -158,7 +158,7 @@ export const useWorkbenchController = () => {
   });
 
   watch(
-    [() => chain.inputFile?.value, () => chain.nodes?.value?.length, () => chain.edges?.value?.length],
+    [() => chain.inputFile?.value, () => chain.nodes?.value?.length, () => chain.edges?.value?.length, () => chain.graphNotice?.value],
     () => {
       if (activeCategory.value === "chain" && submitError.value) {
         submitError.value = "";
