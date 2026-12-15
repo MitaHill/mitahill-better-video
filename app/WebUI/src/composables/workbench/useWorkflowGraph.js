@@ -171,9 +171,9 @@ export const useWorkflowGraph = ({ transcriptionRuntimeConfig, enhanceForm }) =>
     }
 
     if (templateId === "parallel_branch") {
-      const enhanceNode = createWorkflowNode("enhance", { x: 350, y: 50 });
-      const transcribeNode = createWorkflowNode("transcribe", { x: 350, y: 280 });
-      const outputNode = createWorkflowNode("output", { x: 680, y: 120 }, "node_output");
+      const enhanceNode = createWorkflowNode("enhance", { x: 350, y: 20 });
+      const transcribeNode = createWorkflowNode("transcribe", { x: 350, y: 360 });
+      const outputNode = createWorkflowNode("output", { x: 710, y: 190 }, "node_output");
       nodes.value = [inputNode, enhanceNode, transcribeNode, outputNode];
       edges.value = [
         makeEdge(inputNode.id, enhanceNode.id),
@@ -185,9 +185,9 @@ export const useWorkflowGraph = ({ transcriptionRuntimeConfig, enhanceForm }) =>
       return;
     }
 
-    const enhanceNode = createWorkflowNode("enhance", { x: 340, y: 120 });
-    const transcribeNode = createWorkflowNode("transcribe", { x: 650, y: 120 });
-    const outputNode = createWorkflowNode("output", { x: 960, y: 120 }, "node_output");
+    const enhanceNode = createWorkflowNode("enhance", { x: 340, y: 80 });
+    const transcribeNode = createWorkflowNode("transcribe", { x: 680, y: 80 });
+    const outputNode = createWorkflowNode("output", { x: 1020, y: 120 }, "node_output");
     nodes.value = [inputNode, enhanceNode, transcribeNode, outputNode];
     edges.value = [
       makeEdge(inputNode.id, enhanceNode.id),
@@ -303,8 +303,8 @@ export const useWorkflowGraph = ({ transcriptionRuntimeConfig, enhanceForm }) =>
       return {
         ...n,
         position: {
-          x: 40 + col * 310,
-          y: 110 + row * 210,
+          x: 40 + col * 340,
+          y: 40 + row * 340,
         },
       };
     });
