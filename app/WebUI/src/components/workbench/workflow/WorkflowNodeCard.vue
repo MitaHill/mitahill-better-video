@@ -157,6 +157,43 @@
               </label>
             </div>
           </details>
+
+          <div class="wf-preview-grid">
+            <div class="wf-preview-item">
+              <span class="wf-preview-label">原始预览</span>
+              <a
+                v-if="enhancePreview.original"
+                class="wf-preview-frame is-ready"
+                :href="enhancePreview.original"
+                target="_blank"
+                rel="noopener"
+                title="点击查看原图"
+                @click.stop
+              >
+                <img :key="enhancePreview.originalKey" :src="enhancePreview.original" alt="原始预览" />
+              </a>
+              <div v-else class="wf-preview-frame">
+                <span class="wf-preview-empty">未生成</span>
+              </div>
+            </div>
+            <div class="wf-preview-item">
+              <span class="wf-preview-label">超分后</span>
+              <a
+                v-if="enhancePreview.upscaled"
+                class="wf-preview-frame is-ready"
+                :href="enhancePreview.upscaled"
+                target="_blank"
+                rel="noopener"
+                title="点击查看超分后预览"
+                @click.stop
+              >
+                <img :key="enhancePreview.upscaledKey" :src="enhancePreview.upscaled" alt="超分后" />
+              </a>
+              <div v-else class="wf-preview-frame">
+                <span class="wf-preview-empty">未生成</span>
+              </div>
+            </div>
+          </div>
         </div>
       </template>
 
@@ -376,7 +413,7 @@
 </template>
 
 <script setup>
-import { computed, ref } from "vue";
+import { computed, onBeforeUnmount, reactive, ref, watch } from "vue";
 import { Handle, Position } from "@vue-flow/core";
 import { TRANSCRIPTION_LITE } from "../../../constants/edition";
 import {
@@ -482,6 +519,110 @@ const titleText = computed(() => {
 const openPicker = () => {
   fileInput.value?.click();
 };
+
+const PREVIEW_REFRESH_MS = 1800;
+const enhancePreview = reactive({
+  original: "",
+  upscaled: "",
+  originalKey: 0,
+  upscaledKey: 0,
+});
+const previewSeq = { original: 0, upscaled: 0 };
+let lastPreviewTaskId = "";
+let lastPreviewFetchAt = 0;
+let completedFetchedTaskId = "";
+let previewTimer = null;
+
+const clearPreviewTimer = () => {
+  if (previewTimer) {
+    clearTimeout(previewTimer);
+    previewTimer = null;
+  }
+};
+
+const resetEnhancePreview = () => {
+  clearPreviewTimer();
+  previewSeq.original += 1;
+  previewSeq.upscaled += 1;
+  enhancePreview.original = "";
+  enhancePreview.upscaled = "";
+  enhancePreview.originalKey = 0;
+  enhancePreview.upscaledKey = 0;
+  lastPreviewFetchAt = 0;
+  completedFetchedTaskId = "";
+};
+
+const swapEnhancePreview = (slot, url, expectedTaskId) => {
+  if (typeof Image !== "function") return;
+  const seq = (previewSeq[slot] || 0) + 1;
+  previewSeq[slot] = seq;
+  const img = new Image();
+  img.onload = () => {
+    if (previewSeq[slot] !== seq || String(props.runtime?.taskId || "") !== expectedTaskId) return;
+    enhancePreview[slot] = url;
+    enhancePreview[`${slot}Key`] += 1;
+  };
+  img.src = url;
+};
+
+const fetchEnhancePreviews = (taskId) => {
+  clearPreviewTimer();
+  lastPreviewFetchAt = Date.now();
+  const encoded = encodeURIComponent(taskId);
+  const ts = lastPreviewFetchAt;
+  swapEnhancePreview("original", `/api/tasks/${encoded}/preview/original?ts=${ts}`, taskId);
+  swapEnhancePreview("upscaled", `/api/tasks/${encoded}/preview/upscaled?ts=${ts}`, taskId);
+};
+
+watch(
+  () => [
+    kind.value,
+    String(props.runtime?.taskId || ""),
+    String(props.runtime?.status || ""),
+    Number(props.runtime?.progress || 0),
+    Number(props.runtime?.unitDone || 0),
+  ],
+  ([nodeKind, taskId, taskStatus]) => {
+    if (nodeKind !== "enhance" || !taskId) {
+      if (lastPreviewTaskId || enhancePreview.original || enhancePreview.upscaled) {
+        lastPreviewTaskId = "";
+        resetEnhancePreview();
+      }
+      return;
+    }
+
+    if (taskId !== lastPreviewTaskId) {
+      lastPreviewTaskId = taskId;
+      resetEnhancePreview();
+    }
+
+    if (!["PROCESSING", "COMPLETED", "FAILED"].includes(taskStatus)) return;
+
+    if (taskStatus === "COMPLETED" || taskStatus === "FAILED") {
+      if (completedFetchedTaskId === `${taskId}:${taskStatus}`) return;
+      completedFetchedTaskId = `${taskId}:${taskStatus}`;
+      fetchEnhancePreviews(taskId);
+      return;
+    }
+
+    const elapsed = Date.now() - lastPreviewFetchAt;
+    if (lastPreviewFetchAt === 0 || elapsed >= PREVIEW_REFRESH_MS) {
+      fetchEnhancePreviews(taskId);
+    } else if (!previewTimer) {
+      previewTimer = setTimeout(() => {
+        previewTimer = null;
+        if (kind.value === "enhance" && String(props.runtime?.taskId || "") === taskId) {
+          fetchEnhancePreviews(taskId);
+        }
+      }, PREVIEW_REFRESH_MS - elapsed);
+    }
+  },
+  { immediate: true }
+);
+
+onBeforeUnmount(() => {
+  clearPreviewTimer();
+});
 </script>
 
 <style scoped>
@@ -639,6 +780,56 @@ const openPicker = () => {
   flex-direction: column;
   gap: 8px;
   margin-top: 8px;
+}
+
+.wf-preview-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--border);
+}
+
+.wf-preview-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.wf-preview-label {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.wf-preview-frame {
+  width: 100%;
+  height: 76px;
+  border-radius: 7px;
+  border: 1px dashed var(--border);
+  background: color-mix(in srgb, var(--bg) 75%, transparent);
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-decoration: none;
+}
+
+.wf-preview-frame.is-ready {
+  border-style: solid;
+  cursor: pointer;
+}
+
+.wf-preview-frame img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+
+.wf-preview-empty {
+  font-size: 11px;
+  color: var(--text-muted);
 }
 
 .wf-media-box {
