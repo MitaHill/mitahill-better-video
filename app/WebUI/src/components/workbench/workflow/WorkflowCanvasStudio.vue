@@ -38,27 +38,6 @@
       </template>
     </VueFlow>
 
-    <div class="wf-island wf-brand">
-      <h1>更好的视频</h1>
-      <select
-        aria-label="界面主题"
-        :value="themeMode"
-        @change="$emit('update:themeMode', $event.target.value)"
-      >
-        <option value="auto">自动</option>
-        <option value="dark">深色</option>
-        <option value="light">浅色</option>
-      </select>
-      <span class="wf-pill">{{ TRANSCRIPTION_LITE ? "RK3588 NPU" : "NVIDIA GPU" }}</span>
-    </div>
-
-    <TopCategoryTabs
-      class="wf-island wf-tabs"
-      active-category="chain"
-      :tabs="CATEGORY_TABS"
-      @switch="$emit('switchCategory', $event)"
-    />
-
     <div class="wf-island wf-actions">
       <div class="wf-menu-wrap">
         <button
@@ -173,17 +152,12 @@ import "@vue-flow/core/dist/style.css";
 import "@vue-flow/core/dist/theme-default.css";
 import "@vue-flow/controls/dist/style.css";
 
-import TopCategoryTabs from "../../navigation/TopCategoryTabs.vue";
-import { CATEGORY_TABS } from "../../../constants/workbench";
 import { TRANSCRIPTION_LITE } from "../../../constants/edition";
 import { WORKFLOW_TEMPLATES } from "../../../composables/workbench/useWorkflowGraph";
 import { statusText } from "../../../composables/workbench/statusViewBuilders";
 import WorkflowNodeCard from "./WorkflowNodeCard.vue";
 
-defineEmits(["update:themeMode", "switchCategory"]);
-
 const props = defineProps({
-  themeMode: { type: String, required: true },
   workflow: { type: Object, required: true },
   getFieldPolicy: { type: Function, required: true },
   transcriptionRuntimeConfig: { type: Object, default: null },

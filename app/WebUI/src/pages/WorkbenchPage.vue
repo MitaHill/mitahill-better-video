@@ -1,9 +1,28 @@
 <template>
+  <div class="global-hud-island global-hud-brand">
+    <!-- <h1 class="global-brand-title">更好的视频</h1> -->
+    <select
+      aria-label="界面主题"
+      :value="themeMode"
+      @change="onThemeModeChange($event.target.value)"
+    >
+      <option value="auto">自动</option>
+      <option value="dark">深色</option>
+      <option value="light">浅色</option>
+    </select>
+    <span class="global-hw-pill">{{ TRANSCRIPTION_LITE ? "RK3588" : "NVIDIA GPU" }}</span>
+  </div>
+
+  <TopCategoryTabs
+    class="global-hud-island global-hud-tabs"
+    :active-category="activeCategory"
+    :tabs="CATEGORY_TABS"
+    @switch="switchCategory"
+  />
+
   <WorkflowCanvasStudio
     v-if="activeCategory === 'chain'"
     class="workbench-canvas"
-    :style="tabStart"
-    :theme-mode="themeMode"
     :workflow="chain"
     :get-field-policy="getFieldPolicy"
     :transcription-runtime-config="transcriptionRuntimeConfig"
@@ -12,8 +31,6 @@
     :submit-warnings="submitWarnings"
     :submit-task="submitTask"
     :status="status"
-    @update:theme-mode="onThemeModeChange"
-    @switch-category="switchCategory"
   >
     <TaskStatusPanel
       :status-query="statusQuery"
@@ -36,14 +53,6 @@
   </WorkflowCanvasStudio>
 
   <div v-else class="app-shell">
-    <WorkbenchHeader
-      :style="tabStart"
-      :theme-mode="themeMode"
-      :active-category="activeCategory"
-      @update:theme-mode="onThemeModeChange"
-      @switch-category="switchCategory"
-    />
-
     <section class="panel-grid">
       <template v-if="activeCategory !== 'admin'">
         <TaskCreatePanel
@@ -99,12 +108,11 @@
 </template>
 
 <script setup>
-import { ref, watch } from "vue";
-import { computeActiveIndex, computeSliderStyle } from "../components/navigation/topTabsLayout";
 import { CATEGORY_TABS } from "../constants/workbench";
+import { TRANSCRIPTION_LITE } from "../constants/edition";
+import TopCategoryTabs from "../components/navigation/TopCategoryTabs.vue";
 import TaskCreatePanel from "../components/workbench/TaskCreatePanel.vue";
 import TaskStatusPanel from "../components/workbench/TaskStatusPanel.vue";
-import WorkbenchHeader from "../components/workbench/WorkbenchHeader.vue";
 import WorkflowCanvasStudio from "../components/workbench/workflow/WorkflowCanvasStudio.vue";
 import AdminPanel from "../components/admin/AdminPanel.vue";
 import { useWorkbenchController } from "../composables/useWorkbenchController";
@@ -152,12 +160,4 @@ const {
   switchCategory,
   setStatusQuery,
 } = useWorkbenchController();
-
-// 切换布局会重新挂载页签，让新滑块从上一个页签的位置开始过渡。
-const tabStart = ref(null);
-watch(activeCategory, (current, previous) => {
-  if (current !== "chain" && previous !== "chain") return;
-  const index = computeActiveIndex(CATEGORY_TABS, previous);
-  tabStart.value = { "--tab-start": computeSliderStyle(index, CATEGORY_TABS.length).left };
-});
 </script>
