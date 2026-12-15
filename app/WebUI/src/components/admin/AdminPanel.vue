@@ -69,6 +69,7 @@
             :error="overview.error"
             :on-refresh="fetchOverview"
             :on-cancel-task="onTaskCancel"
+            :on-resume-task="resumeTaskById"
             :on-cancel-batch="onBatchCancel"
             :on-delete-task="onTaskDelete"
             :on-delete-batch="onBatchDelete"
@@ -205,6 +206,7 @@ const {
   fetchOverview,
   setMaintenanceMode,
   cancelTaskById,
+  resumeTaskById,
   cancelBatchById,
   deleteTaskById,
   deleteBatchById,

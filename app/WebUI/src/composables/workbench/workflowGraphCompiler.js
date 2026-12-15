@@ -7,11 +7,29 @@ export const WORKFLOW_MAX_DAG_NODES = 8;
 
 export const NODE_KIND_META = Object.freeze({
   input: { label: "输入媒体", acceptIn: false, outputType: "media" },
-  enhance: { label: "超分增强", acceptIn: true, inputType: "media", outputType: "media" },
-  convert: { label: "格式转换", acceptIn: true, inputType: "media", outputType: "media" },
-  transcribe: { label: "转录翻译", acceptIn: true, inputType: "media", outputType: "subtitle" },
+  enhance: { label: "超分增强", acceptIn: true, inputType: "media", outputType: "media", sourceHandles: ["error"] },
+  convert: { label: "格式转换", acceptIn: true, inputType: "media", outputType: "media", sourceHandles: ["error"] },
+  transcribe: { label: "转录翻译", acceptIn: true, inputType: "media", outputType: "subtitle", sourceHandles: ["error"] },
+  condition: { label: "条件判断", acceptIn: true, inputType: "media", outputType: "media", sourceHandles: ["true", "false"] },
+  gate: { label: "人工确认", acceptIn: true, inputType: "media", outputType: "media" },
   output: { label: "输出产物", acceptIn: true, inputType: "any", outputType: null },
 });
+
+export const CONDITION_FIELDS = Object.freeze({
+  height: "高度",
+  width: "宽度",
+  duration: "时长（秒）",
+  has_audio: "含音轨",
+  video_codec: "编码",
+  file_size_mb: "大小 MB",
+  detected_language: "识别语言",
+});
+export const CONDITION_OPERATORS = Object.freeze({ lt: "<", lte: "<=", eq: "==", ne: "!=", gt: ">", gte: ">=" });
+export const NUMERIC_CONDITION_FIELDS = new Set(["height", "width", "duration", "file_size_mb"]);
+
+export const isWorkflowStep = (node) => Boolean(NODE_KIND_META[node.data?.kind]?.inputType === "media");
+export const edgeSourceHandle = (edge) => edge.sourceHandle ?? edge.branch ?? null;
+export const normalizeMaxRetries = (value) => Math.min(3, Math.max(0, Math.trunc(Number(value) || 0)));
 
 const FILE_KEYS = new Set(["file", "files", "media_files", "watermark_images"]);
 
@@ -29,13 +47,23 @@ export const buildNodeStepParams = (node) => {
   const kind = node?.data?.kind;
   const state = node?.data?.state;
   if (!state) return {};
-  if (kind === "convert") {
-    return formDataToParams(buildConvertTaskFormData(state.convertForm));
+  if (kind === "condition") {
+    const { field, operator, value } = state;
+    let threshold = value;
+    if (NUMERIC_CONDITION_FIELDS.has(field)) threshold = Number(value);
+    else if (field === "has_audio") threshold = value === true || value === "true" || value === 1;
+    return { field, operator, value: threshold };
   }
-  if (kind === "transcribe") {
-    return formDataToParams(buildTranscriptionTaskFormData(state.transcribeForm, []));
-  }
-  return formDataToParams(buildEnhanceTaskFormData(state.enhanceForm));
+  if (kind === "gate") return { note: state.note };
+
+  let formData;
+  if (kind === "convert") formData = buildConvertTaskFormData(state.convertForm);
+  else if (kind === "transcribe") formData = buildTranscriptionTaskFormData(state.transcribeForm, []);
+  else formData = buildEnhanceTaskFormData(state.enhanceForm);
+  const params = formDataToParams(formData);
+  const maxRetries = normalizeMaxRetries(state.maxRetries);
+  if (maxRetries > 0) params.max_retries = maxRetries;
+  return params;
 };
 
 export const hasPathBetween = (edges, startId, targetId) => {
@@ -77,14 +105,23 @@ export const validateConnection = (nodes, edges, connection, { allowBranching = 
   if (!sourceMeta?.outputType) return `${sourceMeta?.label || "该节点"}没有输出端口。`;
   if (!targetMeta?.acceptIn) return `${targetMeta?.label || "该节点"}不能作为连线目标。`;
 
-  if (targetMeta.inputType !== "any" && sourceMeta.outputType !== targetMeta.inputType) {
+  const sourceHandle = edgeSourceHandle(connection);
+  if (sourceNode.data.kind === "condition" && !sourceMeta.sourceHandles.includes(sourceHandle)) {
+    return "条件节点必须从 True 或 False 端口连出。";
+  }
+  if (sourceHandle && !sourceMeta.sourceHandles?.includes(sourceHandle)) {
+    return "起点没有该输出端口。";
+  }
+  const outputType = sourceHandle === "error" ? "media" : sourceMeta.outputType;
+  if (targetMeta.inputType !== "any" && outputType !== targetMeta.inputType) {
     if (sourceNode.data?.kind === "transcribe") {
       return "转录产出的是字幕，只能连接到输出节点。";
     }
     return `端口类型不兼容：${sourceMeta.label} 无法连接到 ${targetMeta.label}。`;
   }
 
-  const duplicate = (edges || []).some((e) => e.source === sourceId && e.target === targetId);
+  const duplicate = (edges || []).some((e) => e.source === sourceId && e.target === targetId &&
+    (edgeSourceHandle(e) || null) === (sourceHandle || null));
   if (duplicate) return "这两个节点之间已经存在连接。";
 
   if (hasPathBetween(edges, targetId, sourceId)) {
@@ -102,7 +139,6 @@ export const validateConnection = (nodes, edges, connection, { allowBranching = 
 };
 
 const invalidGraph = (error) => ({ error, payload: null, orderedNodeIds: [] });
-const isProcessingNode = (node) => ["enhance", "convert", "transcribe"].includes(node.data?.kind);
 
 export const compileGraphToDag = (nodes, edges, file, { isLite = false } = {}) => {
   if (!file) return invalidGraph("请先在「输入媒体」节点选择输入文件。");
@@ -118,7 +154,7 @@ export const compileGraphToDag = (nodes, edges, file, { isLite = false } = {}) =
     return invalidGraph("工作流节点必须有非空且唯一的 ID。");
   }
 
-  const processing = nodes.filter(isProcessingNode);
+  const processing = nodes.filter(isWorkflowStep);
   if (!processing.length) return invalidGraph("请至少添加一个处理节点。");
   if (processing.length > WORKFLOW_MAX_DAG_NODES) {
     return invalidGraph(`一条工作流最多包含 ${WORKFLOW_MAX_DAG_NODES} 个处理节点。`);
@@ -136,22 +172,38 @@ export const compileGraphToDag = (nodes, edges, file, { isLite = false } = {}) =
     const error = validateConnection(nodes, accepted, edge, { allowBranching: true });
     if (error) return invalidGraph(error);
     accepted.push(edge);
-    if (!isProcessingNode(nodeMap.get(edge.target))) continue;
+    if (!isWorkflowStep(nodeMap.get(edge.target))) continue;
 
     const source = nodeMap.get(edge.source);
-    if (source.data.kind === "convert" && (source.data.state?.convertForm?.convertMode || "transcode") !== "transcode") {
+    if (edgeSourceHandle(edge) !== "error" && source.data.kind === "convert" && (source.data.state?.convertForm?.convertMode || "transcode") !== "transcode") {
       return invalidGraph("该转换模式会产出多个文件，只能作为分支末步。");
     }
-    children.get(edge.source).push(edge.target);
+    children.get(edge.source).push(edge);
+  }
+
+  for (const node of processing) {
+    if (node.data.kind !== "condition") continue;
+    const { field, operator, value } = node.data.state || {};
+    if (!Object.hasOwn(CONDITION_FIELDS, field) || !Object.hasOwn(CONDITION_OPERATORS, operator)) {
+      return invalidGraph("请选择条件节点的判断字段和运算符。");
+    }
+    if (value == null || String(value).trim() === "" ||
+        (NUMERIC_CONDITION_FIELDS.has(field) && !Number.isFinite(Number(value)))) {
+      return invalidGraph("请输入有效的条件阈值。");
+    }
+    if (!children.get(node.id).length) {
+      return invalidGraph("条件节点至少需要一条通往下游步骤的 True 或 False 连线。");
+    }
   }
 
   // 每个处理节点只有一路输入。按层遍历可以同时确定执行顺序和检查可达性。
   const ordered = [inputId];
   const graphEdges = [];
   for (const source of ordered) {
-    for (const target of children.get(source)) {
-      ordered.push(target);
-      graphEdges.push({ source: source === inputId ? "input" : source, target });
+    for (const edge of children.get(source)) {
+      ordered.push(edge.target);
+      const branch = edgeSourceHandle(edge);
+      graphEdges.push({ source: source === inputId ? "input" : source, target: edge.target, ...(branch && { branch }) });
     }
   }
   const orderedNodeIds = ordered.slice(1);
@@ -161,7 +213,11 @@ export const compileGraphToDag = (nodes, edges, file, { isLite = false } = {}) =
 
   const graphNodes = orderedNodeIds.map((id) => {
     const node = nodeMap.get(id);
-    return { id, category: node.data.kind, params: buildNodeStepParams(node) };
+    const params = buildNodeStepParams(node);
+    const step = { id, category: node.data.kind, params };
+    // 当前链路 API 从节点顶层读取重试预算。
+    if (params.max_retries) step.max_retries = params.max_retries;
+    return step;
   });
   return { error: "", payload: { file, graph: { nodes: graphNodes, edges: graphEdges } }, orderedNodeIds };
 };
@@ -170,12 +226,17 @@ export const compileGraphToChain = (nodes, edges, file, options) => {
   const compiled = compileGraphToDag(nodes, edges, file, options);
   if (compiled.error) return compiled;
 
+  if (compiled.payload.graph.nodes.some(({ category }) => category === "condition" || category === "gate") ||
+      (edges || []).some(edgeSourceHandle)) {
+    return compiled;
+  }
+
   const seenSources = new Set();
   for (const { source } of edges || []) {
     if (seenSources.has(source)) return invalidGraph("线性链路中每个节点最多一条输出连线。");
     seenSources.add(source);
   }
-  const steps = compiled.payload.graph.nodes.map(({ category, params }) => ({ category, params }));
+  const steps = compiled.payload.graph.nodes.map(({ id, ...step }) => step);
   if (steps.length > WORKFLOW_MAX_STEPS) {
     return invalidGraph(`一条线性工作流最多包含 ${WORKFLOW_MAX_STEPS} 个处理节点。`);
   }
@@ -188,14 +249,14 @@ export const serializeWorkflowGraph = (nodes, edges) => ({
     id: n.id,
     kind: n.data?.kind,
     position: { x: Math.round(n.position?.x || 0), y: Math.round(n.position?.y || 0) },
-    params:
-      n.data?.kind === "enhance" || n.data?.kind === "convert" || n.data?.kind === "transcribe"
-        ? buildNodeStepParams(n)
-        : undefined,
+    params: n.data?.kind === "condition"
+      ? { ...n.data.state }
+      : isWorkflowStep(n) ? buildNodeStepParams(n) : undefined,
   })),
   edges: (edges || []).map((e) => ({
     id: e.id,
     source: e.source,
     target: e.target,
+    ...(edgeSourceHandle(e) && { sourceHandle: edgeSourceHandle(e), branch: edgeSourceHandle(e) }),
   })),
 });

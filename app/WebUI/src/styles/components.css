@@ -482,10 +482,17 @@ button:hover {
   gap: 6px;
 }
 
-.status-pending {
+.status-pending,
+.status-skipped {
   background: var(--status-pending-bg);
   color: var(--status-pending-text);
   border-color: var(--status-pending-border);
+}
+
+.status-paused {
+  background: #f4c16b;
+  color: #422800;
+  border-color: #d99a36;
 }
 
 .status-processing {

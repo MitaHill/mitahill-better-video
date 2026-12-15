@@ -7,7 +7,8 @@ from pathlib import Path
 
 from app.src.Config import settings as config
 from app.src.Database import core as db
-from app.src.Utils.media_items import apply_media_input
+from app.src.Utils.chain_conditions import CONDITION_FIELDS, CONDITION_OPERATORS
+from app.src.Utils.media_items import CONTROL_CATEGORIES, apply_media_input
 
 from ..routes.transcriptions_handlers.params import (
     apply_transcription_form_params,
@@ -31,6 +32,27 @@ _PARSERS = {
 }
 
 _ALLOWED_ENHANCE_CODECS = {"h264", "hevc", "h265", "mpeg2video"}
+
+
+def _parse_max_retries(node):
+    value = node.get("max_retries", 0)
+    if type(value) is not int:
+        raise ValueError("max_retries 必须是整数")
+    return min(3, max(0, value))
+
+
+def _validate_control_params(category, params):
+    if category == "condition":
+        if params.keys() != {"field", "operator", "value"}:
+            return "条件节点的 params 必须包含 field、operator 和 value"
+        field, operator = params["field"], params["operator"]
+        if not isinstance(field, str) or field not in CONDITION_FIELDS:
+            return "条件节点的 field 不支持"
+        if not isinstance(operator, str) or operator not in CONDITION_OPERATORS:
+            return "条件节点的 operator 不支持"
+    if category == "gate" and (params.keys() - {"note"} or not isinstance(params.get("note", ""), str)):
+        return "门控节点的 params 只接受字符串 note"
+    return None
 
 
 def _as_form(params):
@@ -89,6 +111,7 @@ def _order_dag(graph):
         return None, None, f"工作流最多 {DAG_MAX_NODES} 个处理节点"
 
     nodes_by_id = {}
+    categories = {}
     for node in nodes:
         node_id = node.get("id") if isinstance(node, dict) else None
         if not isinstance(node_id, str) or not node_id.strip() or node_id == "input":
@@ -96,13 +119,17 @@ def _order_dag(graph):
         if node_id in nodes_by_id:
             return None, None, f"节点 ID 重复：{node_id}"
         category = str(node.get("category") or "").strip().lower()
-        if category not in _PARSERS:
+        if category not in _PARSERS and category not in CONTROL_CATEGORIES:
             return None, None, f"节点 {node_id} 的类别 {category or '(空)'} 不支持"
         if config.TRANSCRIPTION_LITE and category == "convert":
             return None, None, f"节点 {node_id} 不支持转换：NanoPi M6 版只支持转录与视频超分增强任务"
         if node.get("params") is not None and not isinstance(node["params"], dict):
             return None, None, f"节点 {node_id} 的 params 必须是对象"
+        err = _validate_control_params(category, node.get("params") or {})
+        if err:
+            return None, None, f"节点 {node_id}：{err}"
         nodes_by_id[node_id] = node
+        categories[node_id] = category
 
     edges = graph.get("edges")
     if not isinstance(edges, list):
@@ -111,6 +138,7 @@ def _order_dag(graph):
     children = {node_id: [] for node_id in nodes_by_id}
     children["input"] = []
     parents = {node_id: [] for node_id in nodes_by_id}
+    branches = {}
     for edge in edges:
         source = edge.get("source") if isinstance(edge, dict) else None
         target = edge.get("target") if isinstance(edge, dict) else None
@@ -119,6 +147,13 @@ def _order_dag(graph):
             return None, None, "连线必须从输入或处理节点指向已存在的处理节点"
         if source in parents[target]:
             return None, None, f"重复连线：{source} → {target}"
+        branch = edge.get("branch")
+        if categories.get(source) == "condition":
+            if branch not in ("true", "false"):
+                return None, None, f"条件节点 {source} 的出边 branch 必须为 true 或 false"
+        elif branch not in (None, "", "error") or (source == "input" and branch == "error"):
+            return None, None, f"连线 {source} → {target} 的 branch 不支持"
+        branches[source, target] = branch or None
         children[source].append(target)
         parents[target].append(source)
 
@@ -141,9 +176,11 @@ def _order_dag(graph):
             return None, None, f"节点 {node_id} 缺少上游输入"
         if len(parents[node_id]) > 1:
             return None, None, f"节点 {node_id} 不支持多路汇合输入"
-        if children[node_id]:
+        category = categories[node_id]
+        if category == "condition" and not children[node_id]:
+            return None, None, f"条件节点 {node_id} 缺少 true 或 false 出边"
+        if any(branches[node_id, target] is None for target in children[node_id]):
             node = nodes_by_id[node_id]
-            category = str(node["category"]).strip().lower()
             if category == "transcribe":
                 return None, None, f"转录节点 {node_id} 不能连接下游处理节点"
             if category == "convert":
@@ -152,7 +189,7 @@ def _order_dag(graph):
                     return None, None, f"节点 {node_id} 的转换模式 {mode} 会产出多个文件，只能作为分支末步"
 
     return [(node_id, nodes_by_id[node_id]) for node_id in ordered], {
-        node_id: sources[0] for node_id, sources in parents.items()
+        node_id: (sources[0], branches[sources[0], node_id]) for node_id, sources in parents.items()
     }, None
 
 
@@ -160,17 +197,24 @@ def _parse_steps(ordered, *, is_dag):
     parsed = []
     for index, (node_id, step) in enumerate(ordered, 1):
         category = str(step["category"]).strip().lower()
+        label = f"节点 {node_id}" if is_dag else f"第 {index} 步"
+        if category in CONTROL_CATEGORIES:
+            parsed.append((node_id, category, dict(step.get("params") or {}), 0))
+            continue
+        try:
+            max_retries = _parse_max_retries(step)
+        except ValueError as exc:
+            return None, f"{label}：{exc}"
         form = _as_form(step.get("params"))
         if config.TRANSCRIPTION_LITE and category == "transcribe":
             params, err = apply_transcription_form_params(form)
             if not err:
                 err = validate_transcription_backend_guard(params) or validate_translation_provider_guard(params)
             if err:
-                label = f"节点 {node_id}" if is_dag else f"第 {index} 步"
                 return None, f"{label}：{err}"
         else:
             params = _PARSERS[category](form)
-        parsed.append((node_id, category, params))
+        parsed.append((node_id, category, params, max_retries))
     return parsed, None
 
 
@@ -182,7 +226,7 @@ def create_chain(upload, steps, client_ip, output_root, upload_root, logger):
     parsed, err = _parse_steps(ordered, is_dag=False)
     if err:
         return None, None, err
-    parents = {index: index - 1 if index else "input" for index, _ in ordered}
+    parents = {index: (index - 1 if index else "input", None) for index, _ in ordered}
     result, err = _store_chain(upload, parsed, parents, client_ip, output_root, upload_root, logger, is_dag=False)
     if err:
         return None, None, err
@@ -217,11 +261,11 @@ def _store_chain(upload, parsed, parents, client_ip, output_root, upload_root, l
         source = Path(saved[0]["upload_path"])
         tasks = []
         node_task_map = {}
-        for index, (node_id, category, params) in enumerate(parsed):
+        for index, (node_id, category, params, max_retries) in enumerate(parsed):
             task_id, _, upload_dir = allocated[index]
             node_task_map[node_id] = task_id
             status, video_info = "WAITING", {}
-            if parents[node_id] == "input":
+            if parents[node_id][0] == "input":
                 root_source = source
                 if index:
                     # 同一份上传内容，每个根任务拥有自己的路径，删除兄弟任务时仍可读取。
@@ -237,7 +281,7 @@ def _store_chain(upload, parsed, parents, client_ip, output_root, upload_root, l
                     if codec not in _ALLOWED_ENHANCE_CODECS:
                         return None, "仅支持 H.264/H.265/MPEG2 视频编码。"
                 status = "PENDING"
-            tasks.append((task_id, category, params, video_info, status))
+            tasks.append((task_id, category, params, video_info, status, max_retries))
 
         task_ids = list(node_task_map.values())
         conn = db.get_connection()
@@ -245,20 +289,21 @@ def _store_chain(upload, parsed, parents, client_ip, output_root, upload_root, l
             with conn:
                 conn.execute("BEGIN IMMEDIATE")
                 chain_id = db.create_batch("chain", connection=conn)
-                for index, (task_id, category, params, video_info, status) in enumerate(tasks):
+                for index, (task_id, category, params, video_info, status, max_retries) in enumerate(tasks):
                     next_task_id = task_ids[index + 1] if not is_dag and index + 1 < len(task_ids) else None
                     db.create_task(
                         task_id, client_ip, params, video_info,
                         task_category=category, status=status, chain_step=index,
-                        chain_next_task_id=next_task_id, connection=conn,
+                        chain_next_task_id=next_task_id, connection=conn, max_retries=max_retries,
                     )
                     db.add_batch_item(
                         chain_id, task_id, category, item_label=f"{index + 1}.{category}", connection=conn
                     )
                 if is_dag:
-                    for node_id, parent in parents.items():
+                    for node_id, (parent, branch) in parents.items():
                         if parent != "input":
-                            db.add_chain_edge(node_task_map[parent], node_task_map[node_id], connection=conn)
+                            db.add_chain_edge(node_task_map[parent], node_task_map[node_id],
+                                              branch=branch, connection=conn)
             committed = True
         finally:
             conn.close()

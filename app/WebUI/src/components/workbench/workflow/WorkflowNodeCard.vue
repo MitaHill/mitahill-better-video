@@ -7,7 +7,7 @@
       v-if="hasInput"
       type="target"
       :position="Position.Left"
-      class="wf-handle wf-handle--in"
+      class="wf-handle wf-handle--in nodrag nopan nowheel"
     />
 
     <div class="wf-node-header">
@@ -18,7 +18,7 @@
       <button
         v-if="removable"
         type="button"
-        class="wf-node-remove nodrag nopan"
+        class="wf-node-remove nodrag nopan nowheel"
         title="删除节点"
         @click.stop="onRemove(id)"
       >
@@ -28,7 +28,7 @@
 
     <div class="wf-node-body">
       <template v-if="kind === 'input'">
-        <div class="wf-media-box nodrag nopan" @click.stop="openPicker">
+        <div class="wf-media-box nodrag nopan nowheel" @click.stop="openPicker">
           <img
             v-if="inputFile && inputPreviewKind === 'image' && inputPreviewUrl"
             :src="inputPreviewUrl"
@@ -54,11 +54,11 @@
           <span class="wf-filename" :title="inputFile?.name || ''">
             {{ inputFile ? inputFile.name : "未选择输入文件" }}
           </span>
-          <button type="button" class="secondary wf-mini-btn nodrag nopan" @click.stop="openPicker">
+          <button type="button" class="secondary wf-mini-btn nodrag nopan nowheel" @click.stop="openPicker">
             {{ inputFile ? "更换" : "选择" }}
           </button>
         </div>
-        <input ref="fileInput" class="file-input-hidden" type="file" @change="onFileChange" />
+        <input ref="fileInput" class="file-input-hidden nodrag nopan nowheel" type="file" @change="onFileChange" />
       </template>
 
       <template v-else-if="kind === 'enhance' && enhanceForm">
@@ -115,10 +115,10 @@
             />
           </label>
 
-          <details v-if="!TRANSCRIPTION_LITE" class="wf-advanced">
+          <details class="wf-advanced">
             <summary>更多参数</summary>
             <div class="wf-advanced-body">
-              <label class="wf-field">
+              <label v-if="!TRANSCRIPTION_LITE" class="wf-field">
                 <span class="wf-field-row">
                   <span>切片大小</span>
                   <strong>{{ enhanceForm.tile }}</strong>
@@ -132,7 +132,7 @@
                   :disabled="enhancePolicy.isDisabled('tile')"
                 />
               </label>
-              <label v-if="enhanceForm.modelName.includes('general')" class="wf-field">
+              <label v-if="!TRANSCRIPTION_LITE && enhanceForm.modelName.includes('general')" class="wf-field">
                 <span class="wf-field-row">
                   <span>降噪强度</span>
                   <strong>{{ Number(enhanceForm.denoise || 0).toFixed(2) }}</strong>
@@ -145,6 +145,10 @@
                   :step="enhancePolicy.numStep('denoise', 0.05)"
                   :disabled="enhancePolicy.isDisabled('denoise')"
                 />
+              </label>
+              <label class="wf-field">
+                <span>失败重试次数（0–3）</span>
+                <input v-model.number="data.state.maxRetries" type="number" min="0" max="3" step="1" @blur="normalizeRetries" />
               </label>
             </div>
           </details>
@@ -220,6 +224,10 @@
                   </option>
                 </select>
               </label>
+              <label class="wf-field">
+                <span>失败重试次数（0–3）</span>
+                <input v-model.number="data.state.maxRetries" type="number" min="0" max="3" step="1" @blur="normalizeRetries" />
+              </label>
             </div>
           </details>
         </div>
@@ -242,8 +250,51 @@
               <option value="mov">MOV</option>
             </select>
           </label>
+          <details class="wf-advanced">
+            <summary>更多参数</summary>
+            <div class="wf-advanced-body">
+              <label class="wf-field">
+                <span>失败重试次数（0–3）</span>
+                <input v-model.number="data.state.maxRetries" type="number" min="0" max="3" step="1" @blur="normalizeRetries" />
+              </label>
+            </div>
+          </details>
         </div>
       </template>
+
+      <div v-else-if="kind === 'condition'" class="wf-form nodrag nopan nowheel">
+        <label class="wf-field">
+          <span>判断字段</span>
+          <select :value="data.state.field" @change="changeConditionField($event.target.value)">
+            <option v-for="(label, field) in CONDITION_FIELDS" :key="field" :value="field">{{ label }}</option>
+          </select>
+        </label>
+        <div class="wf-grid-two">
+          <label class="wf-field">
+            <span>运算符</span>
+            <select v-model="data.state.operator">
+              <option v-for="(label, operator) in CONDITION_OPERATORS" :key="operator" :value="operator">{{ label }}</option>
+            </select>
+          </label>
+          <label class="wf-field">
+            <span>阈值</span>
+            <select v-if="data.state.field === 'has_audio'" v-model="data.state.value">
+              <option :value="true">有音轨</option>
+              <option :value="false">无音轨</option>
+            </select>
+            <input v-else-if="numericCondition" v-model.number="data.state.value" type="number" step="any" />
+            <input v-else v-model.trim="data.state.value" type="text" />
+          </label>
+        </div>
+      </div>
+
+      <div v-else-if="kind === 'gate'" class="wf-form nodrag nopan nowheel">
+        <label class="wf-field">
+          <span>确认备注（可选）</span>
+          <input v-model="data.state.note" type="text" />
+        </label>
+        <span class="notice">到达此处后，工作流会暂停等待人工放行。</span>
+      </div>
 
       <template v-else-if="kind === 'output'">
         <div class="wf-kv-list">
@@ -263,8 +314,19 @@
       v-if="hasOutput"
       type="source"
       :position="Position.Right"
-      class="wf-handle wf-handle--out"
+      class="wf-handle wf-handle--out nodrag nopan nowheel"
     />
+    <Handle
+      v-for="port in branchPorts"
+      :id="port"
+      :key="port"
+      type="source"
+      :position="Position.Right"
+      class="wf-handle nodrag nopan nowheel"
+      :class="`wf-handle--${port}`"
+    >
+      <span class="wf-port-label">{{ PORT_LABELS[port] }}</span>
+    </Handle>
   </div>
 </template>
 
@@ -276,6 +338,13 @@ import {
   TRANSCRIPTION_LANGUAGE_OPTIONS,
   TRANSCRIPTION_TARGET_LANGUAGE_OPTIONS,
 } from "../../../constants/transcriptionLanguages";
+import {
+  CONDITION_FIELDS,
+  CONDITION_OPERATORS,
+  NODE_KIND_META,
+  NUMERIC_CONDITION_FIELDS,
+  normalizeMaxRetries,
+} from "../../../composables/workbench/workflowGraphCompiler";
 import { useFieldPolicy } from "../../../composables/workbench/useFieldPolicy";
 
 const props = defineProps({
@@ -296,7 +365,20 @@ const props = defineProps({
 const fileInput = ref(null);
 const kind = computed(() => props.data?.kind || "enhance");
 const hasInput = computed(() => kind.value !== "input");
-const hasOutput = computed(() => kind.value !== "output");
+const hasOutput = computed(() => kind.value !== "output" && kind.value !== "condition");
+const branchPorts = computed(() => NODE_KIND_META[kind.value]?.sourceHandles || []);
+const PORT_LABELS = { true: "True", false: "False", error: "失败兜底" };
+const numericCondition = computed(() => NUMERIC_CONDITION_FIELDS.has(props.data.state?.field));
+
+const normalizeRetries = () => {
+  props.data.state.maxRetries = normalizeMaxRetries(props.data.state.maxRetries);
+};
+
+const changeConditionField = (field) => {
+  props.data.state.field = field;
+  props.data.state.operator = NUMERIC_CONDITION_FIELDS.has(field) ? "lt" : "eq";
+  props.data.state.value = field === "has_audio" ? true : "";
+};
 const removable = computed(() => kind.value !== "input" && kind.value !== "output");
 
 const enhanceForm = computed(() => props.data?.state?.enhanceForm || null);
@@ -349,6 +431,8 @@ const badgeText = computed(() => {
   if (kind.value === "enhance") return TRANSCRIPTION_LITE ? "SUPER-RES · NPU" : "SUPER-RES · GPU";
   if (kind.value === "transcribe") return "ASR / LLM";
   if (kind.value === "convert") return "CONVERT";
+  if (kind.value === "condition") return "CONDITION";
+  if (kind.value === "gate") return "GATE";
   return "OUTPUT";
 });
 
@@ -357,7 +441,7 @@ const titleText = computed(() => {
   if (kind.value === "enhance") return "超分增强";
   if (kind.value === "transcribe") return "转录与翻译";
   if (kind.value === "convert") return "格式转换";
-  return "输出产物";
+  return NODE_KIND_META[kind.value]?.label;
 });
 
 const openPicker = () => {
@@ -480,7 +564,8 @@ const openPicker = () => {
 }
 
 .wf-field select,
-.wf-field input[type="number"] {
+.wf-field input[type="number"],
+.wf-field input[type="text"] {
   width: 100%;
   padding: 5px 8px;
   font-size: 12px;
@@ -607,5 +692,36 @@ const openPicker = () => {
 
 :deep(.wf-handle--in) {
   background: #6cc5ff;
+}
+
+:deep(.wf-handle--true) {
+  top: 36%;
+  background: #38a875;
+}
+
+:deep(.wf-handle--false) {
+  top: 70%;
+  background: #7d8da3;
+}
+
+:deep(.wf-handle--error) {
+  top: auto;
+  bottom: 14px;
+  transform: translate(50%, 50%);
+  background: #e56060;
+}
+
+.wf-port-label {
+  position: absolute;
+  left: calc(100% + 5px);
+  top: 50%;
+  transform: translateY(-50%);
+  padding: 1px 3px;
+  border-radius: 4px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 10px;
+  white-space: nowrap;
+  pointer-events: none;
 }
 </style>

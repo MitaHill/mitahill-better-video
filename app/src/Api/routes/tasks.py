@@ -1,12 +1,15 @@
 import io
 import json
+from datetime import datetime, timezone
 from pathlib import Path
 
 from flask import Blueprint, current_app, jsonify, request, send_file, url_for
 from app.src.Config import settings as config
 from app.src.Database import core as db
 from app.src.Database import gpu_metrics as db_gpu
+from app.src.Notifications.events import send_event
 from app.src.Utils.preview_cache import get_preview as get_cached_preview
+from app.src.Worker.chain import advance_chain
 
 from ..constants import OUTPUT_ROOT, UPLOAD_ROOT
 from ..parsers import parse_enhance_task_params
@@ -120,6 +123,26 @@ def get_task(task_id):
     task["segment_progress"] = db.get_latest_segment_progress(task_id)
     task["gpu_live"] = db_gpu.get_current_gpu_usage()
     return jsonify(task)
+
+
+@bp.post("/api/tasks/<task_id>/resume")
+def resume_task(task_id):
+    task = db.get_task(task_id)
+    if not task:
+        return jsonify({"error": "未找到该任务。", "error_code": "task_not_found"}), 404
+    if task["status"] != "PAUSED" or not db.resume_paused_task(task_id):
+        return jsonify({"error": "只有暂停中的任务可以人工放行。"}), 400
+    advance_chain(task_id)
+    send_event({
+        "task_id": task_id,
+        "task_category": task.get("task_category"),
+        "status": "COMPLETED",
+        "progress": 100,
+        "message": "已人工放行",
+        "stage": "completed",
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+    })
+    return jsonify({"ok": True, "task_id": task_id, "status": "COMPLETED"}), 200
 
 
 @bp.get("/api/tasks/<task_id>/preview/<kind>")

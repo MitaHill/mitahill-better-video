@@ -12,8 +12,10 @@ from app.src.Config import settings as config
 from app.src.Database import admin as db_admin
 from app.src.Database import core as db
 from app.src.Notifications.events import send_event
+from app.src.Utils.media_items import CONTROL_CATEGORIES
 
 from .chain import advance_chain, recover_chains
+from .pipelines.dispatch import process_task
 
 logger = logging.getLogger("WORKER")
 TASK_PROCESS_POLL_SECONDS = 1
@@ -104,7 +106,7 @@ def _terminate_process(process, task_id: str, reason: str):
 
 def _mark_task_failed(task_id: str, message: str):
     task = db.get_task(task_id) or {}
-    if str(task.get("status") or "").upper() in {"COMPLETED", "FAILED"}:
+    if str(task.get("status") or "").upper() in {"COMPLETED", "FAILED", "SKIPPED", "PAUSED"}:
         return
     db.update_task_status(task_id, "FAILED", progress=task.get("progress") or 0, message=message)
     send_event(
@@ -155,19 +157,20 @@ def _run_task_process(task_id: str):
                 _terminate_process(_active_process, task_id, "task status is FAILED")
                 skip_cleanup = True
                 return
-            if status == "COMPLETED":
-                # Let the task process publish its completion event and finish cleanup
+            if status in {"COMPLETED", "PAUSED", "SKIPPED"}:
+                # 让任务进程发布状态事件并自行清理。
                 try:
                     returncode = _active_process.wait(timeout=TASK_PROCESS_COMPLETION_GRACE_SECONDS)
                     if returncode:
                         logger.warning(
-                            "Task %s was marked completed but process %s exited with code %s",
+                            "Task %s was marked %s but process %s exited with code %s",
                             task_id,
+                            status,
                             _active_process.pid,
                             returncode,
                         )
                     else:
-                        logger.info("Task %s completed and process %s exited", task_id, _active_process.pid)
+                        logger.info("Task %s entered %s and process %s exited", task_id, status, _active_process.pid)
                     skip_cleanup = True
                 except subprocess.TimeoutExpired:
                     _terminate_process(_active_process, task_id, "completion cleanup timed out")
@@ -184,6 +187,32 @@ def _shutdown_handler(_signum, _frame):
     if _active_process is not None:
         _terminate_process(_active_process, "-", "Worker is stopping")
     raise SystemExit(0)
+
+
+def _run_queued_task(task):
+    task_id = task["task_id"]
+    if task.get("task_category") in CONTROL_CATEGORIES:
+        process_task(task)
+    else:
+        _run_task_process(task_id)
+
+    current = db.get_task(task_id)
+    if not current:
+        return
+    if current["status"] == "FAILED":
+        reason = f"任务失败，等待重试：{current.get('message') or '未知错误'}"
+        if db.requeue_task_for_retry(task_id, reason):
+            send_event({
+                "task_id": task_id,
+                "task_category": current.get("task_category"),
+                "status": "PENDING",
+                "progress": 0,
+                "message": reason,
+                "stage": "retry",
+                "updated_at": datetime.now(timezone.utc).isoformat(),
+            })
+            return
+    advance_chain(task_id)
 
 
 def worker_loop():
@@ -207,13 +236,7 @@ def worker_loop():
 
         task = db.get_next_task_atomic()
         if task:
-            _run_task_process(task["task_id"])
-            # 放在这里而不是 _run_task_process 的完成分支里：进程异常退出被标成
-            # FAILED 的路径也要走一次推进，否则下游会一直停在 WAITING。
-            try:
-                advance_chain(task["task_id"])
-            except Exception as exc:
-                logger.error("Failed to advance chain after task %s: %s", task["task_id"], exc, exc_info=True)
+            _run_queued_task(task)
         else:
             time.sleep(2)
 

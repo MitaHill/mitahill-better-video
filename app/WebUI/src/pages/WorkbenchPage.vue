@@ -34,6 +34,8 @@
           :param-rows="paramRows"
           :status-error="statusError"
           :fetch-status="fetchStatus"
+          :resume-task="resumeTask"
+          :resume-pending="resumePending"
           :download-result="downloadResult"
           @update:status-query="setStatusQuery"
         />
@@ -76,6 +78,8 @@
           :param-rows="paramRows"
           :status-error="statusError"
           :fetch-status="fetchStatus"
+          :resume-task="resumeTask"
+          :resume-pending="resumePending"
           :download-result="downloadResult"
           @update:status-query="setStatusQuery"
         />
@@ -134,6 +138,8 @@ const {
   getFieldPolicy,
   submitTask,
   fetchStatus,
+  resumeTask,
+  resumePending,
   downloadResult,
   onThemeModeChange,
   switchCategory,

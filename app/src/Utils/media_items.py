@@ -9,6 +9,19 @@ VIDEO_SUFFIXES = {
 }
 AUDIO_SUFFIXES = {".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg", ".opus"}
 IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tiff"}
+CONTROL_CATEGORIES = {"condition", "gate"}
+
+
+def get_single_input_path(params, video_info=None):
+    """取链任务的单个输入路径，兼容各媒体管线的参数结构。"""
+    if params.get("upload_path"):
+        return params["upload_path"]
+    for key in ("video_files", "media_files"):
+        items = params.get(key) or []
+        if items:
+            item = items[0]
+            return item.get("upload_path") if isinstance(item, dict) else item
+    return (video_info or {}).get("upload_path")
 
 
 def describe_media_path(path):

@@ -218,19 +218,6 @@ def list_tasks(limit: int = 200, offset: int = 0, status: str = "") -> List[Dict
     return rows
 
 
-def _batch_status(children: List[Dict]) -> str:
-    statuses = [str(item.get("status") or "").upper() for item in children]
-    if not statuses:
-        return "PENDING"
-    if all(status == "COMPLETED" for status in statuses):
-        return "COMPLETED"
-    if any(status in {"PENDING", "PROCESSING"} for status in statuses):
-        return "PROCESSING"
-    if any(status == "FAILED" for status in statuses):
-        return "FAILED"
-    return "PROCESSING"
-
-
 def list_batches(limit: int = 200, status: str = "") -> List[Dict]:
     safe_limit = min(max(int(limit or 200), 1), 1000)
     status = (status or "").strip().upper()
@@ -281,7 +268,7 @@ def list_batches(limit: int = 200, status: str = "") -> List[Dict]:
     for batch in batches.values():
         children = batch["children"]
         progress_values = [max(0, min(100, int(item.get("progress") or 0))) for item in children]
-        batch["status"] = _batch_status(children)
+        batch["status"] = db_core.summarize_batch_status(children)
         batch["progress"] = round(sum(progress_values) / len(progress_values)) if progress_values else 0
         done = len([item for item in children if item.get("status") == "COMPLETED"])
         batch["message"] = f"{done}/{len(children)} 个子任务已完成"
@@ -328,11 +315,8 @@ def cancel_task(task_id: str, reason: str = "已取消（管理员操作）") ->
     if not task:
         raise ValueError("task not found")
 
-    status = str(task.get("status") or "").upper()
-    if status in {"COMPLETED", "FAILED"}:
-        return task
-
-    db_core.request_task_cancel(safe_task_id, reason=reason)
+    if not db_core.request_task_cancel(safe_task_id, reason=reason):
+        return db_core.get_task(safe_task_id) or task
     # 尚未入队的链步骤不会经过 Worker，取消时必须同时终止其后继。
     queue = deque([task])
     seen = {safe_task_id}
@@ -348,7 +332,7 @@ def cancel_task(task_id: str, reason: str = "已取消（管理员操作）") ->
             child = db_core.get_task(child_id)
             if not child:
                 continue
-            if str(child.get("status") or "").upper() in {"WAITING", "PENDING"}:
+            if str(child.get("status") or "").upper() in {"WAITING", "PENDING", "PAUSED"}:
                 db_core.request_task_cancel(child_id, reason=reason)
             queue.append(child)
     latest = db_core.get_task(safe_task_id)
@@ -370,7 +354,7 @@ def cancel_batch(batch_id: str, reason: str = "已取消（管理员操作）") 
         task_id = item.get("task_id")
         status = str(item.get("status") or "").upper()
         # WAITING 是链上还没轮到的步骤，取消批次时必须一并终止，否则会一直挂着
-        if task_id and status in {"PENDING", "PROCESSING", "WAITING"}:
+        if task_id and status in {"PENDING", "PROCESSING", "WAITING", "PAUSED"}:
             cancel_task(task_id, reason=reason)
             canceled.append(task_id)
     return {"batch_id": safe_batch_id, "canceled_task_ids": canceled}
@@ -386,8 +370,8 @@ def delete_task(task_id: str) -> None:
         raise ValueError("task not found")
 
     status = str(task.get("status") or "").upper()
-    if status not in {"COMPLETED", "FAILED"}:
-        raise ValueError("only completed or failed tasks can be deleted")
+    if status not in {"COMPLETED", "FAILED", "SKIPPED"}:
+        raise ValueError("only completed, failed or skipped tasks can be deleted")
 
     db_core.delete_task(safe_task_id)
 
@@ -405,7 +389,7 @@ def delete_batch(batch_id: str) -> None:
     active = [
         item.get("task_id")
         for item in items
-        if str(item.get("status") or "").upper() in {"PENDING", "PROCESSING", "WAITING"}
+        if str(item.get("status") or "").upper() in {"PENDING", "PROCESSING", "WAITING", "PAUSED"}
     ]
     if active:
         raise ValueError("批次中存在排队中或处理中的任务")

@@ -5,6 +5,7 @@ import zipfile
 from pathlib import Path
 
 from app.src.Database import core as db
+from app.src.Utils.media_items import CONTROL_CATEGORIES
 
 from .enhance_tasks import find_result_file
 
@@ -27,20 +28,6 @@ def _normalize_utc_timestamp(value):
     if normalized.endswith("Z") or "+" in normalized[-6:] or "-" in normalized[-6:]:
         return normalized
     return f"{normalized}+00:00"
-
-
-def _batch_status(children):
-    statuses = [str(item.get("status") or "").upper() for item in children]
-    if not statuses:
-        return "PENDING"
-    if all(status == "COMPLETED" for status in statuses):
-        return "COMPLETED"
-    # WAITING 是链上还没轮到的步骤，算整条链仍在进行
-    if any(status in {"PENDING", "PROCESSING", "WAITING"} for status in statuses):
-        return "PROCESSING"
-    if any(status == "FAILED" for status in statuses):
-        return "FAILED"
-    return "PROCESSING"
 
 
 def get_batch_status(batch_id):
@@ -67,13 +54,15 @@ def get_batch_status(batch_id):
             }
         )
 
-    status = _batch_status(child_payload)
+    status = db.summarize_batch_status(child_payload)
     progress = round(sum(progress_values) / len(progress_values)) if progress_values else 0
     message = f"{len([c for c in child_payload if c['status'] == 'COMPLETED'])}/{len(child_payload)} 个子任务已完成"
     if status == "FAILED":
         message = "批次中存在失败任务"
     elif status == "COMPLETED":
         message = "批次任务已完成"
+    elif status == "PAUSED":
+        message = "批次等待人工确认放行"
 
     return {
         "is_batch": True,
@@ -97,7 +86,7 @@ def make_batch_result_zip(batch_id, output_root):
         unfinished = [
             f"{item['task_id']}({item['status']})"
             for item in batch["children"]
-            if item["status"] != "COMPLETED"
+            if item["status"] not in {"COMPLETED", "SKIPPED"}
         ]
         detail = "、".join(unfinished) if unfinished else "存在未完成任务"
         return None, f"批次尚未全部完成：{detail}"
@@ -105,6 +94,8 @@ def make_batch_result_zip(batch_id, output_root):
     files = []
     missing = []
     for child in batch["children"]:
+        if child["status"] == "SKIPPED" or child.get("task_category") in CONTROL_CATEGORIES:
+            continue
         task = db.get_task(child["task_id"])
         if not task:
             missing.append(child["task_id"])

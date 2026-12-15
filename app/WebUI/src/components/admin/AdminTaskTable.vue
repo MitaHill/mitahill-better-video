@@ -49,6 +49,14 @@
                 {{ taskActionLoading(task.batch_id) ? "删除中..." : "删除" }}
               </button>
               <button
+                v-else-if="!task.is_batch && task.status === 'PAUSED'"
+                type="button"
+                :disabled="loading || taskActionLoading(task.task_id)"
+                @click="onResumeTask(task.task_id)"
+              >
+                {{ taskActionLoading(task.task_id) ? "放行中…" : "确认放行" }}
+              </button>
+              <button
                 v-else-if="!task.is_batch && canCancel(task.status)"
                 type="button"
                 :disabled="loading || taskActionLoading(task.task_id)"
@@ -72,9 +80,9 @@
                   v-if="task.is_batch"
                   type="button"
                   class="secondary admin-batch-toggle"
-                  @click="toggleBatch(task.batch_id)"
+                  @click="toggleBatch(task)"
                 >
-                  {{ isBatchExpanded(task.batch_id) ? "▾" : "▸" }}
+                  {{ isBatchExpanded(task) ? "▾" : "▸" }}
                 </button>
                 <span v-if="task.is_child" class="admin-child-branch"></span>
                 <button
@@ -92,7 +100,12 @@
               </span>
             </td>
             <td>{{ task.task_category || "-" }}</td>
-            <td>{{ statusText(task.status) }}</td>
+            <td>
+              <span v-if="['PAUSED', 'SKIPPED'].includes(task.status)" :class="['status-pill', resolveStatusClass(task)]">
+                {{ statusText(task.status) }}
+              </span>
+              <span v-else>{{ statusText(task.status) }}</span>
+            </td>
             <td>{{ task.progress ?? 0 }}%</td>
             <td class="mono">{{ task.client_ip || "unknown" }}</td>
             <td>{{ formatDateTimeToSecond(task.created_at) }}</td>
@@ -112,6 +125,7 @@
 
 <script setup>
 import { computed, reactive } from "vue";
+import { resolveStatusClass, statusText } from "../../composables/workbench/statusViewBuilders";
 import { formatDateTimeToSecond } from "./formatDateTime";
 
 const props = defineProps({
@@ -136,6 +150,10 @@ const props = defineProps({
     required: true,
   },
   onRefresh: {
+    type: Function,
+    required: true,
+  },
+  onResumeTask: {
     type: Function,
     required: true,
   },
@@ -191,7 +209,7 @@ const tableRows = computed(() => {
     for (const child of batch.children || []) {
       batchedTaskIds.add(child.task_id);
     }
-    if (!expandedBatches[batch.batch_id]) continue;
+    if (!isBatchExpanded(batch)) continue;
     for (const child of batch.children || []) {
       const fullTask = taskMap.value[child.task_id] || {};
       rows.push({
@@ -226,16 +244,6 @@ const onFilterChange = (event) => {
   emit("update:statusFilter", event.target.value);
 };
 
-const statusText = (status) => {
-  const map = {
-    PENDING: "排队中",
-    PROCESSING: "处理中",
-    COMPLETED: "已完成",
-    FAILED: "失败",
-  };
-  return map[status] || status || "-";
-};
-
 const canCancel = (status) => {
   const raw = String(status || "").toUpperCase();
   return raw === "PENDING" || raw === "PROCESSING";
@@ -246,10 +254,11 @@ const canDelete = (status) => {
   return raw === "COMPLETED" || raw === "FAILED";
 };
 
-const isBatchExpanded = (batchId) => Boolean(expandedBatches[batchId]);
+const isBatchExpanded = (batch) => expandedBatches[batch.batch_id] ??
+  Boolean(batch.children?.some((child) => child.status === "PAUSED"));
 
-const toggleBatch = (batchId) => {
-  expandedBatches[batchId] = !expandedBatches[batchId];
+const toggleBatch = (batch) => {
+  expandedBatches[batch.batch_id] = !isBatchExpanded(batch);
 };
 
 const copiedTaskId = computed(() => copiedState.taskId);
@@ -300,3 +309,10 @@ const confirmDeleteBatch = (batchId) => {
   props.onDeleteBatch(batchId);
 };
 </script>
+
+<style scoped>
+.admin-table .status-pill {
+  padding: 3px 7px;
+  white-space: nowrap;
+}
+</style>

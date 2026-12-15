@@ -1,6 +1,7 @@
 import { computed, reactive, ref } from "vue";
 import { io } from "socket.io-client";
-import { buildParamRows, buildProgressDetails, resolveStatusClass } from "./statusViewBuilders";
+import { buildParamRows, buildProgressDetails, resolveStatusClass } from "./statusViewBuilders.js";
+import { requestTaskResume } from "./utils.js";
 
 const SOCKET_RETRY_LIMIT = 3;
 const SOCKET_RETRY_DELAY_MS = 30000;
@@ -10,6 +11,7 @@ export const useWorkbenchStatus = ({ parseJsonSafe }) => {
   const statusQuery = ref("");
   const status = ref(null);
   const statusError = ref("");
+  const resumePending = reactive(new Set());
 
   const preview = reactive({
     original: "",
@@ -138,7 +140,7 @@ export const useWorkbenchStatus = ({ parseJsonSafe }) => {
   };
 
   const isPreviewSupported = computed(() => {
-    if (status.value?.is_batch) return false;
+    if (status.value?.is_batch || ["gate", "condition"].includes(status.value?.task_category)) return false;
     const category = status.value?.task_params?.task_category || "";
     return category !== "convert" && category !== "transcribe";
   });
@@ -236,6 +238,21 @@ export const useWorkbenchStatus = ({ parseJsonSafe }) => {
       if (reqSeq !== fetchRequestSeq) return;
       status.value = null;
       statusError.value = error.message;
+    }
+  };
+
+  const resumeTask = async (taskId) => {
+    const displayedId = status.value?.task_id;
+    if (!taskId || resumePending.has(taskId)) return;
+    resumePending.add(taskId);
+    statusError.value = "";
+    try {
+      await requestTaskResume(taskId, parseJsonSafe);
+      if (statusQuery.value === displayedId) await fetchStatus();
+    } catch (error) {
+      if (statusQuery.value === displayedId) statusError.value = error.message;
+    } finally {
+      resumePending.delete(taskId);
     }
   };
 
@@ -383,6 +400,8 @@ export const useWorkbenchStatus = ({ parseJsonSafe }) => {
     statusClass,
     progressDetails,
     fetchStatus,
+    resumeTask,
+    resumePending,
     downloadResult,
     joinRoom,
     setStatusQuery,

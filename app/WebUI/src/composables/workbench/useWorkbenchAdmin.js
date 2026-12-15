@@ -1,5 +1,6 @@
 import { reactive } from "vue";
 import { TRANSCRIPTION_LITE } from "../../constants/edition";
+import { requestTaskResume } from "./utils.js";
 import { useAdminSession } from "./useAdminSession";
 
 const warmupDevice = TRANSCRIPTION_LITE ? "RKNN NPU" : "GPU";
@@ -172,6 +173,20 @@ export const useWorkbenchAdmin = ({ parseJsonSafe }) => {
       overview.error = error.message;
     } finally {
       overview.updatingMaintenanceMode = false;
+    }
+  };
+
+  const resumeTaskById = async (taskId) => {
+    if (!auth.token || !taskId || overview.taskActionLoading[taskId]) return;
+    overview.error = "";
+    overview.taskActionLoading[taskId] = true;
+    try {
+      await requestTaskResume(taskId, parseJsonSafe);
+      await fetchOverview();
+    } catch (error) {
+      overview.error = error.message;
+    } finally {
+      overview.taskActionLoading[taskId] = false;
     }
   };
 
@@ -861,6 +876,7 @@ export const useWorkbenchAdmin = ({ parseJsonSafe }) => {
     fetchOverview,
     setMaintenanceMode,
     cancelTaskById,
+    resumeTaskById,
     cancelBatchById,
     deleteTaskById,
     deleteBatchById,

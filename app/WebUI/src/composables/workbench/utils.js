@@ -14,3 +14,11 @@ export const parseJsonSafe = async (res) => {
 };
 
 export const formatBool = (value) => (value ? "是" : "否");
+
+export const requestTaskResume = async (taskId, parseResponse = parseJsonSafe) => {
+  const response = await fetch(`/api/tasks/${encodeURIComponent(taskId)}/resume`, { method: "POST" });
+  if (!response.ok) {
+    const payload = await parseResponse(response);
+    throw new Error(payload.error || "人工放行失败，请稍后重试。");
+  }
+};

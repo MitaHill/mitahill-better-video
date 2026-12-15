@@ -21,12 +21,35 @@
         :resolution="resolution"
       />
 
+      <button
+        v-if="!status.is_batch && status.status === 'PAUSED'"
+        type="button"
+        :disabled="resumePending.has(status.task_id)"
+        @click="resumeTask(status.task_id)"
+      >
+        {{ resumePending.has(status.task_id) ? "放行中…" : "确认放行" }}
+      </button>
+
       <StatusPreviewGrid v-if="isPreviewSupported && status.status !== 'PENDING'" :preview="preview" />
 
       <div v-if="status.is_batch && status.children?.length" class="notice" style="margin-top: 14px;">
-        <div v-for="item in status.children" :key="item.task_id" style="display: flex; justify-content: space-between; gap: 12px; padding: 4px 0;">
-          <span>{{ item.task_id }} · {{ item.item_label || item.task_category }}</span>
-          <span>{{ item.status }} · {{ Math.round(item.progress || 0) }}%</span>
+        <div v-for="item in status.children" :key="item.task_id" class="task-child-row">
+          <span>
+            {{ item.task_id }} · {{ item.item_label || item.task_category }}
+            <span v-if="item.status === 'PAUSED' && item.message">· {{ item.message }}</span>
+          </span>
+          <span class="task-child-actions">
+            <span :class="['status-pill', resolveStatusClass(item)]">{{ statusText(item.status) }}</span>
+            <span>{{ Math.round(item.progress || 0) }}%</span>
+            <button
+              v-if="item.status === 'PAUSED'"
+              type="button"
+              :disabled="resumePending.has(item.task_id)"
+              @click="resumeTask(item.task_id)"
+            >
+              {{ resumePending.has(item.task_id) ? "放行中…" : "确认放行" }}
+            </button>
+          </span>
         </div>
       </div>
 
@@ -38,6 +61,7 @@
 </template>
 
 <script setup>
+import { resolveStatusClass, statusText } from "../../composables/workbench/statusViewBuilders";
 import StatusParamTable from "./status/StatusParamTable.vue";
 import StatusPreviewGrid from "./status/StatusPreviewGrid.vue";
 import StatusProgressSummary from "./status/StatusProgressSummary.vue";
@@ -92,6 +116,14 @@ defineProps({
     type: Function,
     required: true,
   },
+  resumeTask: {
+    type: Function,
+    required: true,
+  },
+  resumePending: {
+    type: Set,
+    required: true,
+  },
   downloadResult: {
     type: Function,
     required: true,
@@ -104,3 +136,22 @@ const onStatusQueryChange = (value) => {
   emit("update:statusQuery", value);
 };
 </script>
+
+<style scoped>
+.task-child-row,
+.task-child-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.task-child-row {
+  justify-content: space-between;
+  padding: 4px 0;
+}
+
+.task-child-actions .status-pill {
+  padding: 3px 7px;
+}
+</style>

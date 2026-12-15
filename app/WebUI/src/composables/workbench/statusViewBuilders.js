@@ -1,4 +1,4 @@
-import { formatBool } from "./utils";
+import { formatBool } from "./utils.js";
 
 const STAGE_LABELS = {
   enhance: "增强处理中",
@@ -14,6 +14,8 @@ const STAGE_LABELS = {
   render_video: "封装字幕视频",
   package: "封装处理中",
   completed: "已完成",
+  paused: "等待确认",
+  skipped: "已跳过",
 };
 
 export const resolveStageLabel = (stage, category = "") => {
@@ -34,6 +36,15 @@ export const buildParamRows = (status) => {
   const params = status?.task_params || {};
   // 这里刻意做成“每类任务一张独立表”，而不是把所有字段平铺到一个超长列表。
   // 状态页的目标是快速回忆任务配置，不是复刻提交表单。
+  if (status?.task_category === "gate") {
+    return [
+      { label: "任务类别", value: "人工确认" },
+      { label: "确认备注", value: params.note || "-" },
+    ];
+  }
+  if (status?.task_category === "condition") {
+    return [{ label: "任务类别", value: "条件判断" }];
+  }
   if (params.task_category === "convert") {
     return [
       { label: "任务类别", value: "视频转换" },
@@ -107,6 +118,20 @@ export const resolveStatusClass = (status) => {
     PROCESSING: "status-processing",
     COMPLETED: "status-completed",
     FAILED: "status-failed",
+    PAUSED: "status-paused",
+    SKIPPED: "status-skipped",
   };
   return map[status.status] || "status-pending";
 };
+
+const STATUS_LABELS = {
+  WAITING: "等待上游",
+  PENDING: "排队中",
+  PROCESSING: "处理中",
+  COMPLETED: "已完成",
+  FAILED: "失败",
+  PAUSED: "等待确认",
+  SKIPPED: "已跳过",
+};
+
+export const statusText = (status) => STATUS_LABELS[status] || status || "-";

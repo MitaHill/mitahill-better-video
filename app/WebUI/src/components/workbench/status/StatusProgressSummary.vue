@@ -73,7 +73,11 @@ const clampPercent = (value) => {
 
 const progressValue = computed(() => clampPercent(props.status.progress || 0));
 const category = computed(() => String(props.status?.task_params?.task_category || "").trim().toLowerCase());
-const stageLabel = computed(() => resolveStageLabel(props.live.stage, category.value));
+const stageLabel = computed(() => {
+  const status = props.status.status;
+  const stage = ["PAUSED", "SKIPPED"].includes(status) ? status : props.live.stage;
+  return resolveStageLabel(stage, category.value);
+});
 
 const itemText = computed(() => {
   const label = String(props.live.itemLabel || "").trim();

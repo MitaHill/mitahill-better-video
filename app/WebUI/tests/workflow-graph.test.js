@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { effectScope } from "vue";
+import { useWorkbenchFormsState } from "../src/composables/workbench/useWorkbenchFormsState.js";
+import { useWorkflowGraph } from "../src/composables/workbench/useWorkflowGraph.js";
 
 import {
   compileGraphToChain,
@@ -21,11 +24,7 @@ const makeState = () => ({
     keepAudio: true,
     fp16: true,
   },
-  convertForm: {
-    files: [],
-    convertMode: "transcode",
-    outputFormat: "mp4",
-  },
+  convertForm: useWorkbenchFormsState().convertForm,
   transcribeForm: {
     transcriptionBackend: "whisper",
     transcribeMode: "subtitle_zip",
@@ -185,4 +184,119 @@ test("compileGraphToDag rejects invalid imported workflows", () => {
   const convertEdges = [{ source: "in", target: "c" }, { source: "c", target: "a" }];
   assert.match(compileGraphToDag(convertNodes, convertEdges, file, { isLite: true }).error, /NanoPi M6/);
   assert.match(compileGraphToDag(convertNodes, convertEdges, file).error, /多个文件/);
+});
+
+test("condition validates named ports and compiles typed thresholds into graph mode", () => {
+  const condition = makeNode("check", "condition");
+  condition.data.state = { field: "height", operator: "lt", value: "1080" };
+  const nodes = [
+    makeNode("in", "input"), condition, makeNode("enh", "enhance"),
+    makeNode("tr", "transcribe"), makeNode("out", "output"),
+  ];
+  const incoming = { source: "in", target: "check" };
+  const hit = { source: "check", target: "enh", sourceHandle: "true" };
+  const miss = { source: "check", target: "tr", sourceHandle: "false" };
+  const options = { allowBranching: true };
+  assert.match(validateConnection(nodes, [incoming], { source: "check", target: "enh" }, options), /True 或 False/);
+  assert.match(validateConnection(nodes, [], { ...hit, source: "enh", target: "tr" }, options), /没有该输出端口/);
+  assert.equal(validateConnection(nodes, [incoming, hit], miss, options), "");
+  assert.match(validateConnection(nodes, [incoming, hit], { ...miss, target: "enh" }, options), /汇合/);
+
+  const file = { name: "video.mp4" };
+  const compiled = compileGraphToChain(nodes, [incoming, hit, miss], file);
+  assert.equal(compiled.error, "");
+  assert.deepEqual(compiled.payload.graph.nodes[0], {
+    id: "check", category: "condition", params: { field: "height", operator: "lt", value: 1080 },
+  });
+  assert.deepEqual(compiled.payload.graph.edges, [
+    { source: "input", target: "check" },
+    { source: "check", target: "enh", branch: "true" },
+    { source: "check", target: "tr", branch: "false" },
+  ]);
+
+  condition.data.state = { field: "has_audio", operator: "eq", value: "false" };
+  const booleanCondition = compileGraphToDag(nodes, [incoming, hit, miss], file);
+  assert.equal(booleanCondition.payload.graph.nodes[0].params.value, false);
+});
+
+test("gate compiles its optional note and preserves graph mode for a linear path", () => {
+  const gate = makeNode("review", "gate");
+  gate.data.state = { note: "检查增强效果" };
+  const nodes = [makeNode("in", "input"), gate, makeNode("tr", "transcribe")];
+  const edges = [{ source: "in", target: "review" }, { source: "review", target: "tr" }];
+  const compiled = compileGraphToChain(nodes, edges, { name: "video.mp4" });
+  assert.equal(compiled.error, "");
+  assert.deepEqual(compiled.payload.graph.nodes[0], {
+    id: "review", category: "gate", params: { note: "检查增强效果" },
+  });
+});
+
+test("transcribe error output carries media, survives serialization and sends the retry budget", () => {
+  const cloud = makeNode("cloud", "transcribe");
+  cloud.data.state.transcribeForm.transcriptionBackend = "elevenlabs";
+  cloud.data.state.maxRetries = "2";
+  const nodes = [makeNode("in", "input"), cloud, makeNode("local", "transcribe"), makeNode("out", "output")];
+  const incoming = { source: "in", target: "cloud" };
+  const fallback = { source: "cloud", target: "local", sourceHandle: "error" };
+  const success = { source: "cloud", target: "out" };
+  const options = { allowBranching: true };
+  assert.match(validateConnection(nodes, [incoming], { ...fallback, sourceHandle: null }, options), /字幕/);
+  assert.equal(validateConnection(nodes, [incoming, success], fallback, options), "");
+  assert.match(validateConnection(nodes, [fallback], { source: "local", target: "cloud", sourceHandle: "error" }, options), /循环/);
+  const edges = [incoming, fallback, success];
+  const compiled = compileGraphToChain(nodes, edges, { name: "video.mp4" });
+  assert.equal(compiled.error, "");
+  assert.deepEqual(compiled.payload.graph.edges[1], { source: "cloud", target: "local", branch: "error" });
+  assert.equal(compiled.payload.graph.nodes[0].params.max_retries, 2);
+  assert.equal(compiled.payload.graph.nodes[0].max_retries, 2);
+  assert.equal(compiled.payload.graph.nodes[1].params.max_retries, undefined);
+  const saved = serializeWorkflowGraph(nodes, edges);
+  assert.equal(saved.edges[1].sourceHandle, "error");
+  assert.equal(saved.edges[1].branch, "error");
+  assert.equal(saved.nodes[1].params.max_retries, 2);
+});
+
+test("multi-output conversion allows a media fallback but still rejects a normal downstream step", () => {
+  const convert = makeNode("frames", "convert");
+  convert.data.state.convertForm.convertMode = "export_frames";
+  convert.data.state.maxRetries = 3;
+  const nodes = [makeNode("in", "input"), convert, makeNode("tr", "transcribe")];
+  const edges = [{ source: "in", target: "frames" }, { source: "frames", target: "tr", sourceHandle: "error" }];
+  const compiled = compileGraphToDag(nodes, edges, { name: "video.mp4" });
+  assert.equal(compiled.error, "");
+  assert.equal(compiled.payload.graph.nodes[0].params.max_retries, 3);
+  assert.match(compileGraphToDag(nodes, [edges[0], { ...edges[1], sourceHandle: null }], { name: "video.mp4" }).error, /多个文件/);
+});
+
+test("workflow templates and imported JSON preserve control nodes, branch handles and retries", () => {
+  const scope = effectScope();
+  try {
+    const workflow = scope.run(() => useWorkflowGraph({}));
+    const file = { name: "video.mp4" };
+    workflow.applyTemplate("resolution_condition");
+    const before = compileGraphToDag(workflow.nodes.value, workflow.edges.value, file);
+    assert.equal(before.error, "");
+    assert.deepEqual(before.payload.graph.edges.map((edge) => edge.branch).filter(Boolean), ["true", "false"]);
+    const exported = JSON.parse(workflow.exportJson());
+    for (const edge of exported.edges) delete edge.sourceHandle;
+    assert.equal(workflow.importJson(JSON.stringify(exported)), true);
+    assert.deepEqual(workflow.edges.value.map((edge) => edge.sourceHandle).filter(Boolean), ["true", "false"]);
+    assert.deepEqual(compileGraphToDag(workflow.nodes.value, workflow.edges.value, file).payload.graph, before.payload.graph);
+
+    workflow.applyTemplate("gate_review");
+    const gate = workflow.nodes.value.find((node) => node.data.kind === "gate");
+    gate.data.state.note = "确认后再继续";
+    const transcribe = workflow.nodes.value.find((node) => node.data.kind === "transcribe");
+    transcribe.data.state.maxRetries = 3;
+    const local = workflow.addNode("transcribe");
+    assert.equal(workflow.onConnect({ source: transcribe.id, target: local.id, sourceHandle: "error" }), true);
+    assert.equal(workflow.importJson(workflow.exportJson()), true);
+    const compiled = compileGraphToDag(workflow.nodes.value, workflow.edges.value, file);
+    assert.equal(compiled.error, "");
+    assert.deepEqual(compiled.payload.graph.nodes.find((node) => node.id === gate.id).params, { note: "确认后再继续" });
+    assert.equal(compiled.payload.graph.nodes.find((node) => node.id === transcribe.id).params.max_retries, 3);
+    assert.deepEqual(compiled.payload.graph.edges.at(-1), { source: transcribe.id, target: local.id, branch: "error" });
+  } finally {
+    scope.stop();
+  }
 });

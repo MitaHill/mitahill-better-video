@@ -48,6 +48,7 @@
 </template>
 
 <script setup>
+import { statusText } from "../../../composables/workbench/statusViewBuilders";
 import { computed, nextTick, ref } from "vue";
 
 const PIN_LENGTH = 4;
@@ -211,13 +212,4 @@ const selectTaskId = (taskId) => {
   });
 };
 
-const statusText = (status) => {
-  const map = {
-    PENDING: "排队中",
-    PROCESSING: "处理中",
-    COMPLETED: "已完成",
-    FAILED: "失败",
-  };
-  return map[status] || status || "-";
-};
 </script>

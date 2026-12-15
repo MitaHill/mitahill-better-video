@@ -8,7 +8,7 @@ from app.src.Config import settings as config
 
 
 def _event_priority(payload):
-    if payload.get("status") in {"COMPLETED", "FAILED", "CANCELLED"}:
+    if payload.get("status") in {"COMPLETED", "FAILED", "CANCELLED", "PAUSED", "SKIPPED"}:
         return 2
     if payload.get("status") == "PROCESSING" and "unit_done" in payload and not payload.get("preview_reset"):
         return 0

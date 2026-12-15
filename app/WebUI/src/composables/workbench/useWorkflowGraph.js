@@ -1,15 +1,21 @@
 import { computed, ref, watch } from "vue";
-import { TRANSCRIPTION_LITE } from "../../constants/edition";
-import { useWorkbenchFormsState } from "./useWorkbenchFormsState";
+import { TRANSCRIPTION_LITE } from "../../constants/edition.js";
+import { useWorkbenchFormsState } from "./useWorkbenchFormsState.js";
 import {
+  NODE_KIND_META,
   WORKFLOW_MAX_DAG_NODES,
   compileGraphToDag,
+  edgeSourceHandle,
+  isWorkflowStep,
+  normalizeMaxRetries,
   serializeWorkflowGraph,
   validateConnection,
-} from "./workflowGraphCompiler";
+} from "./workflowGraphCompiler.js";
 
 export const WORKFLOW_TEMPLATES = Object.freeze([
   { id: "enhance_transcribe", label: "超分 → 转录翻译" },
+  { id: "resolution_condition", label: "条件分流：低清超分 / 高清直转" },
+  { id: "gate_review", label: "人工确认：超分后确认再转录" },
   { id: "parallel_branch", label: "并行分支：超分 + 原片转录" },
   { id: "enhance_only", label: "单步视频超分" },
   { id: "transcribe_only", label: "单步转录翻译" },
@@ -38,6 +44,17 @@ const detectMediaKind = (file) => {
 
 const applySerializedParams = (kind, state, params) => {
   if (!state || !params || typeof params !== "object") return;
+  if (kind === "condition") {
+    state.field = params.field ?? state.field;
+    state.operator = params.operator ?? state.operator;
+    state.value = params.value ?? state.value;
+    return;
+  }
+  if (kind === "gate") {
+    state.note = String(params.note ?? "");
+    return;
+  }
+  state.maxRetries = normalizeMaxRetries(params.max_retries);
   if (kind === "enhance") {
     const f = state.enhanceForm;
     if (params.input_type) f.inputType = params.input_type;
@@ -119,15 +136,23 @@ export const useWorkflowGraph = ({ transcriptionRuntimeConfig, enhanceForm }) =>
   );
 
   const createWorkflowNode = (kind, position, explicitId = "") => {
-    const id = explicitId || nextNodeId(kind);
+    let id = explicitId;
+    if (!id) {
+      do {
+        id = nextNodeId(kind);
+      } while (nodes.value.some((node) => node.id === id));
+    }
     const hasForm = kind === "enhance" || kind === "convert" || kind === "transcribe";
+    const state = hasForm ? { ...useWorkbenchFormsState(), maxRetries: 0 } : null;
     const node = {
       id,
       type: "workflowNode",
       position: { x: position.x, y: position.y },
       data: {
         kind,
-        state: hasForm ? useWorkbenchFormsState() : null,
+        state: kind === "condition"
+          ? { field: "height", operator: "lt", value: 1080 }
+          : kind === "gate" ? { note: "" } : state,
       },
     };
     if (kind === "transcribe") {
@@ -138,13 +163,23 @@ export const useWorkflowGraph = ({ transcriptionRuntimeConfig, enhanceForm }) =>
     return node;
   };
 
-  const makeEdge = (source, target, explicitId = "") => ({
-    id: explicitId || nextEdgeId(source, target),
-    source,
-    target,
-    animated: true,
-    type: "default",
-  });
+  const makeEdge = (source, target, sourceHandle = null, explicitId = "") => {
+    let id = explicitId;
+    if (!id) {
+      do {
+        id = nextEdgeId(source, target);
+      } while (edges.value.some((edge) => edge.id === id));
+    }
+    return {
+      id,
+      source,
+      target,
+      sourceHandle,
+      ...(sourceHandle && { branch: sourceHandle, class: `wf-edge--${sourceHandle}` }),
+      animated: !sourceHandle,
+      type: "default",
+    };
+  };
 
   const applyTemplate = (templateId = "enhance_transcribe") => {
     activeTemplate.value = templateId;
@@ -185,6 +220,36 @@ export const useWorkflowGraph = ({ transcriptionRuntimeConfig, enhanceForm }) =>
       return;
     }
 
+    if (templateId === "resolution_condition") {
+      const condition = createWorkflowNode("condition", { x: 370, y: 120 });
+      const enhance = createWorkflowNode("enhance", { x: 710, y: 20 });
+      const enhancedTranscribe = createWorkflowNode("transcribe", { x: 1050, y: 20 });
+      const originalTranscribe = createWorkflowNode("transcribe", { x: 1050, y: 430 });
+      const output = createWorkflowNode("output", { x: 1390, y: 220 }, "node_output");
+      nodes.value = [inputNode, condition, enhance, enhancedTranscribe, originalTranscribe, output];
+      edges.value = [
+        makeEdge(inputNode.id, condition.id),
+        makeEdge(condition.id, enhance.id, "true"),
+        makeEdge(condition.id, originalTranscribe.id, "false"),
+        makeEdge(enhance.id, enhancedTranscribe.id),
+        makeEdge(enhancedTranscribe.id, output.id),
+        makeEdge(originalTranscribe.id, output.id),
+      ];
+      selectedNodeId.value = condition.id;
+      return;
+    }
+
+    if (templateId === "gate_review") {
+      const enhance = createWorkflowNode("enhance", { x: 370, y: 80 });
+      const gate = createWorkflowNode("gate", { x: 710, y: 120 });
+      const transcribe = createWorkflowNode("transcribe", { x: 1050, y: 80 });
+      const output = createWorkflowNode("output", { x: 1390, y: 120 }, "node_output");
+      nodes.value = [inputNode, enhance, gate, transcribe, output];
+      edges.value = nodes.value.slice(1).map((node, index) => makeEdge(nodes.value[index].id, node.id));
+      selectedNodeId.value = gate.id;
+      return;
+    }
+
     const enhanceNode = createWorkflowNode("enhance", { x: 340, y: 80 });
     const transcribeNode = createWorkflowNode("transcribe", { x: 680, y: 80 });
     const outputNode = createWorkflowNode("output", { x: 1020, y: 120 }, "node_output");
@@ -199,9 +264,8 @@ export const useWorkflowGraph = ({ transcriptionRuntimeConfig, enhanceForm }) =>
 
   const addNode = (kind) => {
     graphNotice.value = "";
-    const processingCount = nodes.value.filter((n) =>
-      ["enhance", "convert", "transcribe"].includes(n.data?.kind)
-    ).length;
+    if (!isWorkflowStep({ data: { kind } })) return null;
+    const processingCount = nodes.value.filter(isWorkflowStep).length;
     if (processingCount >= WORKFLOW_MAX_DAG_NODES) {
       graphNotice.value = `最多添加 ${WORKFLOW_MAX_DAG_NODES} 个处理节点。`;
       return null;
@@ -241,7 +305,7 @@ export const useWorkflowGraph = ({ transcriptionRuntimeConfig, enhanceForm }) =>
       return false;
     }
     graphNotice.value = "";
-    edges.value = [...edges.value, makeEdge(connection.source, connection.target)];
+    edges.value = [...edges.value, makeEdge(connection.source, connection.target, edgeSourceHandle(connection))];
     return true;
   };
 
@@ -353,20 +417,15 @@ export const useWorkflowGraph = ({ transcriptionRuntimeConfig, enhanceForm }) =>
       graphNotice.value = "导入失败：缺少 nodes 或 edges 字段。";
       return false;
     }
-    const allowedKinds = new Set(
-      TRANSCRIPTION_LITE
-        ? ["input", "enhance", "transcribe", "output"]
-        : ["input", "enhance", "convert", "transcribe", "output"]
-    );
     const restoredNodes = [];
     for (const item of parsed.nodes) {
-      if (!item?.id || !allowedKinds.has(item?.kind)) {
+      if (!item?.id || !Object.hasOwn(NODE_KIND_META, item.kind) || (TRANSCRIPTION_LITE && item.kind === "convert")) {
         graphNotice.value = `导入失败：包含不支持的节点类型 ${item?.kind || "(空)"}。`;
         return false;
       }
       const node = createWorkflowNode(
         item.kind,
-        { x: Number(item.position?.x) || 40, y: Number(item.position?.y) || 120 },
+        { x: Number(item.position?.x ?? 40), y: Number(item.position?.y ?? 120) },
         String(item.id)
       );
       applySerializedParams(item.kind, node.data.state, item.params);
@@ -375,7 +434,7 @@ export const useWorkflowGraph = ({ transcriptionRuntimeConfig, enhanceForm }) =>
     const idSet = new Set(restoredNodes.map((n) => n.id));
     const restoredEdges = parsed.edges
       .filter((e) => e?.source && e?.target && idSet.has(String(e.source)) && idSet.has(String(e.target)))
-      .map((e) => makeEdge(String(e.source), String(e.target), e.id ? String(e.id) : ""));
+      .map((e) => makeEdge(String(e.source), String(e.target), edgeSourceHandle(e), e.id ? String(e.id) : ""));
 
     nodes.value = restoredNodes;
     edges.value = restoredEdges;

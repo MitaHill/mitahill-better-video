@@ -18,6 +18,9 @@
           + 转换
         </button>
 
+        <button type="button" class="secondary wf-tool-btn" @click="workflow.addNode('condition')">+ 判断</button>
+        <button type="button" class="secondary wf-tool-btn" @click="workflow.addNode('gate')">+ 确认</button>
+
         <div class="wf-menu-wrap">
           <button
             type="button"
@@ -126,6 +129,7 @@ import "@vue-flow/controls/dist/style.css";
 
 import { TRANSCRIPTION_LITE } from "../../../constants/edition";
 import { WORKFLOW_TEMPLATES } from "../../../composables/workbench/useWorkflowGraph";
+import { statusText } from "../../../composables/workbench/statusViewBuilders";
 import WorkflowNodeCard from "./WorkflowNodeCard.vue";
 
 const props = defineProps({
@@ -251,7 +255,7 @@ const runStatusText = computed(() => {
   if (st === "COMPLETED") return "已完成";
   if (st === "FAILED") return "失败";
   if (st === "PENDING") return "排队中";
-  return st;
+  return statusText(st);
 });
 </script>
 
@@ -451,5 +455,18 @@ const runStatusText = computed(() => {
     height: 520px;
     min-height: 460px;
   }
+}
+
+:deep(.wf-edge--true .vue-flow__edge-path) {
+  stroke: #38a875;
+}
+
+:deep(.wf-edge--false .vue-flow__edge-path) {
+  stroke: #7d8da3;
+}
+
+:deep(.wf-edge--error .vue-flow__edge-path) {
+  stroke: #e56060;
+  stroke-dasharray: 6 4;
 }
 </style>

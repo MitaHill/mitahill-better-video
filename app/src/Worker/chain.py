@@ -1,4 +1,4 @@
-"""释放已就绪的任务链后继，并传播分支失败。"""
+"""释放已就绪的任务链后继，并传播分支失败或跳过。"""
 
 import json
 import logging
@@ -10,15 +10,16 @@ from app.src.Database import core as db
 from app.src.Notifications.events import send_event
 from app.src.Utils.media_items import (
     AUDIO_SUFFIXES,
+    CONTROL_CATEGORIES,
     IMAGE_SUFFIXES,
     VIDEO_SUFFIXES,
     apply_media_input,
+    get_single_input_path,
 )
 
 logger = logging.getLogger("WORKER")
 
-# 每一步能接受的输入类型。转录产出的是字幕，任何一步都接不了，所以建链时就
-# 要求转录只能放在最后。
+# 转录的字幕不能接入下游。它的失败分支接收原始输入。
 ACCEPTED_SUFFIXES = {
     "enhance": VIDEO_SUFFIXES | IMAGE_SUFFIXES,
     "convert": VIDEO_SUFFIXES,
@@ -40,9 +41,8 @@ def _emit(task_id, category, status, progress, message, stage):
     )
 
 
-def _resolve_source(prev_task, next_task):
-    """校验上一步的产物能不能直接喂给下一步。不合法就明确失败，不做兜底转换。"""
-    raw = str(prev_task.get("result_path") or "").strip()
+def _resolve_source(raw, next_task):
+    raw = str(raw or "").strip()
     if not raw:
         return None, "上一步没有产出结果文件"
 
@@ -55,54 +55,57 @@ def _resolve_source(prev_task, next_task):
         return None, "上一步产出的是压缩包，链式任务要求每一步只产出单个媒体文件"
 
     category = str(next_task.get("task_category") or "enhance").lower()
-    accepted = ACCEPTED_SUFFIXES.get(category, VIDEO_SUFFIXES)
+    accepted = (VIDEO_SUFFIXES | AUDIO_SUFFIXES | IMAGE_SUFFIXES if category in CONTROL_CATEGORIES
+                else ACCEPTED_SUFFIXES.get(category, VIDEO_SUFFIXES))
     if suffix not in accepted:
         return None, f"上一步产出的 {suffix or '无扩展名'} 文件不能作为{category}步骤的输入"
     return path, None
 
 
-def _child_ids(task):
-    children = db.get_chain_children(task["task_id"])
+def _child_edges(task):
+    children = db.get_chain_child_edges(task["task_id"])
     legacy_next = task.get("chain_next_task_id")
-    return children or ([legacy_next] if legacy_next else [])
+    return children or ([{"child_task_id": legacy_next, "branch": None}] if legacy_next else [])
 
 
-def _fail_step(task, message):
+def _finish_waiting_step(task, status, message):
     task_id = task["task_id"]
-    progress = task.get("progress") or 0
-    if db.update_task_status(task_id, "FAILED", progress=progress, message=message, expected_status="WAITING"):
-        _emit(task_id, task.get("task_category"), "FAILED", progress, message, "failed")
+    progress = 100 if status == "SKIPPED" else task.get("progress") or 0
+    if db.update_task_status(task_id, status, progress=progress, message=message, expected_status="WAITING"):
+        _emit(task_id, task.get("task_category"), status, progress, message, status.lower())
+        return True
+    return False
 
 
-def _fail_downstream(task, reason):
-    seen = {task["task_id"]}
-    queue = deque(_child_ids(task))
+def _cascade(edges, status, reason):
+    seen = set()
+    queue = deque(edges)
     while queue:
-        child_id = queue.popleft()
+        child_id = queue.popleft()["child_task_id"]
         if child_id in seen:
             continue
         seen.add(child_id)
         child = db.get_task(child_id)
         if not child:
             continue
-        if child.get("status") == "WAITING":
-            _fail_step(child, reason)
-        queue.extend(_child_ids(child))
+        if child["status"] == "WAITING":
+            _finish_waiting_step(child, status, reason)
+        queue.extend(_child_edges(child))
 
 
-def _promote_child(task, child_id):
+def _promote_child(task, child_id, raw_source):
     child = db.get_task(child_id)
     if not child:
         logger.warning("Chain step %s points at missing task %s.", task["task_id"], child_id)
         return
     status = child.get("status")
     if status == "FAILED":
-        _fail_downstream(child, "上游步骤失败，已跳过")
+        _advance_task(child)
         return
     if status != "WAITING":
         return
 
-    source, err = _resolve_source(task, child)
+    source, err = _resolve_source(raw_source, child)
     if not err:
         try:
             params = json.loads(child.get("task_params") or "{}")
@@ -110,14 +113,52 @@ def _promote_child(task, child_id):
                 raise ValueError("task_params must be a JSON object")
             category = str(child.get("task_category") or "enhance").lower()
             params, video_info = apply_media_input(category, params, source)
+            parent_info = json.loads(task.get("video_info") or "{}")
+            if parent_info.get("detected_language") is not None:
+                video_info["detected_language"] = parent_info["detected_language"]
             if db.release_waiting_chain_task(child_id, params, video_info):
                 logger.info("Chain step %s released with input %s", child_id, source)
             return
         except Exception as exc:
             err = f"链步骤推进失败：{exc}"
     logger.error("Chain step %s cannot start: %s", child_id, err)
-    _fail_step(child, err)
-    _fail_downstream(child, f"上游步骤失败：{err}")
+    if _finish_waiting_step(child, "FAILED", err):
+        _cascade(_child_edges(child), "FAILED", f"上游步骤失败：{err}")
+
+
+def _advance_task(task):
+    status = task["status"]
+    if status not in {"COMPLETED", "FAILED", "SKIPPED"}:
+        return
+    edges = _child_edges(task)
+    if not edges:
+        return
+    if status == "SKIPPED":
+        _cascade(edges, "SKIPPED", task.get("message") or "上游步骤已跳过")
+        return
+
+    if status == "FAILED":
+        if not any(edge["branch"] == "error" for edge in edges) or db.is_task_cancel_requested(task["task_id"]):
+            step_no = int(task["chain_step"]) + 1
+            _cascade(edges, "FAILED", f"上游第 {step_no} 步失败，已跳过")
+            return
+        branch = "error"
+        source = get_single_input_path(json.loads(task.get("task_params") or "{}"))
+        skip_reason = "上游失败，已转入兜底分支"
+    else:
+        branch = None
+        if task.get("task_category") == "condition":
+            result = json.loads(task.get("video_info") or "{}").get("condition_result")
+            if not isinstance(result, bool):
+                raise ValueError("已完成的条件节点缺少布尔结果")
+            branch = "true" if result else "false"
+        source = task.get("result_path")
+        skip_reason = "未命中分支条件"
+
+    _cascade((edge for edge in edges if (edge["branch"] or None) != branch), "SKIPPED", skip_reason)
+    for edge in edges:
+        if (edge["branch"] or None) == branch:
+            _promote_child(task, edge["child_task_id"], source)
 
 
 def advance_chain(task_id):
@@ -126,13 +167,7 @@ def advance_chain(task_id):
         task = db.get_task(task_id)
         if not task or task.get("chain_step") is None:
             return
-        status = str(task.get("status") or "").upper()
-        step_no = int(task.get("chain_step") or 0) + 1
-        if status == "COMPLETED":
-            for child_id in _child_ids(task):
-                _promote_child(task, child_id)
-        elif status == "FAILED":
-            _fail_downstream(task, f"上游第 {step_no} 步失败，已跳过")
+        _advance_task(task)
     except Exception as exc:
         logger.error("Unexpected error advancing chain for task %s: %s", task_id, exc, exc_info=True)
 
