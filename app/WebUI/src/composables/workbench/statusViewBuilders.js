@@ -56,15 +56,7 @@ export const enhanceModelLabel = (name) => ({
   "real-hat-gan-x4": "高质量真实图像",
 })[name] || "原模型";
 
-export const whisperModelLabel = (name) => {
-  const match = /^(tiny|base|small|medium|large)(?:-v(\d+))?(-turbo)?(?:-q(\d+)_\d+)?(\.en)?$/.exec(name);
-  if (!match) return "原模型";
-  const [, size, version, turbo, bits, english] = match;
-  return [
-    { tiny: "微型", base: "基础型", small: "小型", medium: "中型", large: "大型" }[size],
-    version && `第 ${version} 版`, turbo && "加速版", bits && `${bits} 位量化`, english && "英语专用",
-  ].filter(Boolean).join(" · ");
-};
+export const whisperModelLabel = (name) => String(name || "").trim() || "-";
 
 export const buildParamRows = (status) => {
   const params = status?.task_params || {};
