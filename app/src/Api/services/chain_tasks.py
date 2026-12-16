@@ -106,37 +106,51 @@ def _validate_steps(steps):
 def _order_dag(graph):
     nodes = graph.get("nodes") if isinstance(graph, dict) else None
     if not isinstance(nodes, list) or not nodes:
-        return None, None, "graph.nodes 必须是非空数组"
+        return None, None, None, "graph.nodes 必须是非空数组"
     if len(nodes) > DAG_MAX_NODES:
-        return None, None, f"工作流最多 {DAG_MAX_NODES} 个处理节点"
+        return None, None, None, f"工作流最多 {DAG_MAX_NODES} 个处理节点"
+
+    raw_inputs = graph.get("inputs")
+    if raw_inputs is None:
+        input_ids = ["input"]
+    else:
+        if not isinstance(raw_inputs, list) or not raw_inputs:
+            return None, None, None, "graph.inputs 必须是非空数组"
+        input_ids = []
+        for item in raw_inputs:
+            if not isinstance(item, str) or not item.strip() or item in input_ids:
+                return None, None, None, "输入节点 ID 必须是非空且唯一的字符串"
+            input_ids.append(item)
+    input_id_set = set(input_ids)
 
     nodes_by_id = {}
     categories = {}
     for node in nodes:
         node_id = node.get("id") if isinstance(node, dict) else None
-        if not isinstance(node_id, str) or not node_id.strip() or node_id == "input":
-            return None, None, "处理节点必须有非空的字符串 ID，且不能使用保留 ID input"
+        if not isinstance(node_id, str) or not node_id.strip() or node_id in input_id_set or node_id == "input":
+            return None, None, None, "处理节点必须有非空的字符串 ID，且不能与输入节点 ID 冲突"
         if node_id in nodes_by_id:
-            return None, None, f"节点 ID 重复：{node_id}"
+            return None, None, None, f"节点 ID 重复：{node_id}"
         category = str(node.get("category") or "").strip().lower()
         if category not in _PARSERS and category not in CONTROL_CATEGORIES:
-            return None, None, f"节点 {node_id} 的类别 {category or '(空)'} 不支持"
+            return None, None, None, f"节点 {node_id} 的类别 {category or '(空)'} 不支持"
         if config.TRANSCRIPTION_LITE and category == "convert":
-            return None, None, f"节点 {node_id} 不支持转换：NanoPi M6 版只支持转录与视频超分增强任务"
+            return None, None, None, f"节点 {node_id} 不支持转换：NanoPi M6 版只支持转录与视频超分增强任务"
         if node.get("params") is not None and not isinstance(node["params"], dict):
-            return None, None, f"节点 {node_id} 的 params 必须是对象"
+            return None, None, None, f"节点 {node_id} 的 params 必须是对象"
         err = _validate_control_params(category, node.get("params") or {})
         if err:
-            return None, None, f"节点 {node_id}：{err}"
+            return None, None, None, f"节点 {node_id}：{err}"
         nodes_by_id[node_id] = node
         categories[node_id] = category
 
     edges = graph.get("edges")
     if not isinstance(edges, list):
-        return None, None, "graph.edges 必须是数组"
+        return None, None, None, "graph.edges 必须是数组"
 
     children = {node_id: [] for node_id in nodes_by_id}
-    children["input"] = []
+    for in_id in input_ids:
+        children[in_id] = []
     parents = {node_id: [] for node_id in nodes_by_id}
     branches = {}
     for edge in edges:
@@ -144,25 +158,25 @@ def _order_dag(graph):
         target = edge.get("target") if isinstance(edge, dict) else None
         if (not isinstance(source, str) or not isinstance(target, str)
                 or source not in children or target not in parents):
-            return None, None, "连线必须从输入或处理节点指向已存在的处理节点"
+            return None, None, None, "连线必须从输入或处理节点指向已存在的处理节点"
         if source in parents[target]:
-            return None, None, f"重复连线：{source} → {target}"
+            return None, None, None, f"重复连线：{source} → {target}"
         branch = edge.get("branch")
         if categories.get(source) == "condition":
             if branch not in ("true", "false"):
-                return None, None, f"条件节点 {source} 的出边 branch 必须为 true 或 false"
-        elif branch not in (None, "", "error") or (source == "input" and branch == "error"):
-            return None, None, f"连线 {source} → {target} 的 branch 不支持"
+                return None, None, None, f"条件节点 {source} 的出边 branch 必须为 true 或 false"
+        elif branch not in (None, "", "error") or (source in input_id_set and branch == "error"):
+            return None, None, None, f"连线 {source} → {target} 的 branch 不支持"
         branches[source, target] = branch or None
         children[source].append(target)
         parents[target].append(source)
 
     indegree = {node_id: len(sources) for node_id, sources in parents.items()}
-    queue = deque(["input", *(node_id for node_id, degree in indegree.items() if degree == 0)])
+    queue = deque([*input_ids, *(node_id for node_id, degree in indegree.items() if degree == 0)])
     ordered = []
     while queue:
         source = queue.popleft()
-        if source != "input":
+        if source not in input_id_set:
             ordered.append(source)
         for target in children[source]:
             indegree[target] -= 1
@@ -170,31 +184,31 @@ def _order_dag(graph):
                 queue.append(target)
 
     if len(ordered) != len(nodes):
-        return None, None, "工作流存在循环连线，无法执行"
+        return None, None, None, "工作流存在循环连线，无法执行"
     for node_id in ordered:
         if not parents[node_id]:
-            return None, None, f"节点 {node_id} 缺少上游输入"
+            return None, None, None, f"节点 {node_id} 缺少上游输入"
         category = categories[node_id]
         if len(parents[node_id]) > 1:
             if category != "gate":
-                return None, None, f"节点 {node_id} 不支持多路汇合输入"
-            if "input" in parents[node_id]:
-                return None, None, f"人工确认节点 {node_id} 不能同时连接输入媒体与其他上游节点"
+                return None, None, None, f"节点 {node_id} 不支持多路汇合输入"
+            if any(p in input_id_set for p in parents[node_id]):
+                return None, None, None, f"人工确认节点 {node_id} 不能同时连接输入媒体与其他上游节点"
         if category == "condition" and not children[node_id]:
-            return None, None, f"条件节点 {node_id} 缺少 true 或 false 出边"
+            return None, None, None, f"条件节点 {node_id} 缺少 true 或 false 出边"
         if any(branches[node_id, target] is None for target in children[node_id]):
             node = nodes_by_id[node_id]
             if category == "transcribe":
-                return None, None, f"转录节点 {node_id} 不能连接下游处理节点"
+                return None, None, None, f"转录节点 {node_id} 不能连接下游处理节点"
             if category == "convert":
                 mode = str((node.get("params") or {}).get("convert_mode") or "transcode").strip().lower()
                 if mode != "transcode":
-                    return None, None, f"节点 {node_id} 的转换模式 {mode} 会产出多个文件，只能作为分支末步"
+                    return None, None, None, f"节点 {node_id} 的转换模式 {mode} 会产出多个文件，只能作为分支末步"
 
     return [(node_id, nodes_by_id[node_id]) for node_id in ordered], {
         node_id: [(source, branches[source, node_id]) for source in sources]
         for node_id, sources in parents.items()
-    }, None
+    }, input_ids, None
 
 
 def _parse_steps(ordered, *, is_dag):
@@ -249,7 +263,7 @@ def _canvas_nodes(canvas):
 
 def _default_canvas(graph):
     # 旧客户端只传执行图，为分支末端补一个公共输出节点。
-    nodes = [{"id": "input", "kind": "input"}]
+    nodes = [{"id": in_id, "kind": "input"} for in_id in (graph.get("inputs") or ["input"])]
     nodes.extend({**node, "kind": node["category"]} for node in graph["nodes"])
     ids = {node["id"] for node in nodes}
     output = "output"
@@ -283,7 +297,7 @@ def create_linear_chain(upload, steps, client_ip, output_root, upload_root, logg
 
 
 def create_dag_chain(upload, graph, client_ip, output_root, upload_root, logger, canvas_snapshot=None):
-    ordered, parents, err = _order_dag(graph)
+    ordered, parents, input_ids, err = _order_dag(graph)
     if err:
         return None, err
     if canvas_snapshot is not None and set(_canvas_nodes(canvas_snapshot)) != set(parents):
@@ -292,42 +306,51 @@ def create_dag_chain(upload, graph, client_ip, output_root, upload_root, logger,
     if err:
         return None, err
     return _store_chain(upload, parsed, parents, client_ip, output_root, upload_root, logger,
-                        is_dag=True, canvas=canvas_snapshot or _default_canvas(graph))
+                        is_dag=True, canvas=canvas_snapshot or _default_canvas(graph), input_ids=input_ids)
 
 
-def _store_chain(upload, parsed, parents, client_ip, output_root, upload_root, logger, *, is_dag, canvas):
+def _store_chain(upload, parsed, parents, client_ip, output_root, upload_root, logger, *, is_dag, canvas, input_ids=("input",)):
     snapshot = workflows.prepare_snapshot(canvas)
+    input_id_set = set(input_ids)
+    uploads = dict(upload) if isinstance(upload, dict) else {input_ids[0]: upload}
+    used_inputs = {parent for node_parents in parents.values() for parent, _ in node_parents if parent in input_id_set}
+    for in_id in used_inputs:
+        if in_id not in uploads or not uploads[in_id]:
+            return None, f"输入节点 {in_id} 缺少上传文件"
+
     allocated = []
     committed = False
     try:
         for _ in parsed:
             allocated.append(new_task_dirs(output_root, upload_root))
 
-        media_dir = allocated[0][2] / "media"
-        media_dir.mkdir(parents=True, exist_ok=True)
-        saved, err = save_uploaded_files([upload], media_dir)
-        if err:
-            return None, err
-        if not saved:
-            return None, "没有可用的输入文件"
-
-        source = Path(saved[0]["upload_path"])
+        saved_sources = {}
         tasks = []
         node_task_map = {}
         for index, (node_id, category, params, max_retries) in enumerate(parsed):
             task_id, _, upload_dir = allocated[index]
             node_task_map[node_id] = task_id
             status, video_info = "WAITING", {}
-            if any(parent == "input" for parent, _ in parents[node_id]):
-                root_source = source
-                if index:
+            input_parent = next((parent for parent, _ in parents[node_id] if parent in input_id_set), None)
+            if input_parent is not None:
+                media_dir = upload_dir / "media"
+                media_dir.mkdir(parents=True, exist_ok=True)
+                if input_parent not in saved_sources:
+                    saved, err = save_uploaded_files([uploads[input_parent]], media_dir)
+                    if err:
+                        return None, err
+                    if not saved:
+                        return None, "没有可用的输入文件"
+                    root_source = Path(saved[0]["upload_path"])
+                    saved_sources[input_parent] = root_source
+                else:
                     # 同一份上传内容，每个根任务拥有自己的路径，删除兄弟任务时仍可读取。
-                    root_source = upload_dir / "media" / source.name
-                    root_source.parent.mkdir(parents=True, exist_ok=True)
+                    first_source = saved_sources[input_parent]
+                    root_source = media_dir / first_source.name
                     try:
-                        root_source.hardlink_to(source)
+                        root_source.hardlink_to(first_source)
                     except OSError:
-                        shutil.copy2(source, root_source)
+                        shutil.copy2(first_source, root_source)
                 params, video_info = apply_media_input(category, params, root_source)
                 if category == "enhance" and params.get("input_type") == "Video":
                     codec = str(video_info.get("video_codec") or "").lower()
@@ -356,7 +379,7 @@ def _store_chain(upload, parsed, parents, client_ip, output_root, upload_root, l
                     )
                 for node_id, node_parents in parents.items():
                     for parent, branch in node_parents:
-                        if parent != "input":
+                        if parent not in input_id_set:
                             db.add_chain_edge(node_task_map[parent], node_task_map[node_id],
                                               branch=branch, connection=conn)
             committed = True

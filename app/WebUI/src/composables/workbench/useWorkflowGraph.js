@@ -105,11 +105,15 @@ export const useWorkflowGraph = ({ transcriptionRuntimeConfig, enhanceForm }) =>
   const edges = ref([]);
   const selectedNodeId = ref("");
   const selectedEdgeId = ref("");
-  const inputFile = ref(null);
-  const inputMeta = ref(null);
+  const inputFiles = ref({});
+  const inputMetas = ref({});
+  const inputPreviews = ref({});
   const viewport = ref(null);
-  const inputPreviewUrl = ref("");
-  const inputPreviewKind = ref("video");
+  const firstInputId = computed(() => nodes.value.find((n) => n.data?.kind === "input")?.id || "node_input");
+  const inputFile = computed(() => Object.values(inputFiles.value).find(Boolean) || null);
+  const inputMeta = computed(() => inputMetas.value[firstInputId.value] || Object.values(inputMetas.value).find(Boolean) || null);
+  const inputPreviewUrl = computed(() => inputPreviews.value[firstInputId.value]?.url || "");
+  const inputPreviewKind = computed(() => inputPreviews.value[firstInputId.value]?.kind || "video");
   const graphNotice = ref("");
   const activeTemplate = ref("enhance_transcribe");
 
@@ -281,31 +285,66 @@ export const useWorkflowGraph = ({ transcriptionRuntimeConfig, enhanceForm }) =>
 
   const addNode = (kind) => {
     graphNotice.value = "";
-    if (!isWorkflowStep({ data: { kind } })) return null;
-    const processingCount = nodes.value.filter(isWorkflowStep).length;
-    if (processingCount >= WORKFLOW_MAX_DAG_NODES) {
-      graphNotice.value = `最多添加 ${WORKFLOW_MAX_DAG_NODES} 个处理节点。`;
-      return null;
-    }
-    if (TRANSCRIPTION_LITE && kind === "convert") {
-      graphNotice.value = "精简版暂不支持转换节点。";
-      return null;
+    const isStep = isWorkflowStep({ data: { kind } });
+    if (!isStep && kind !== "input" && kind !== "output") return null;
+    if (isStep) {
+      const processingCount = nodes.value.filter(isWorkflowStep).length;
+      if (processingCount >= WORKFLOW_MAX_DAG_NODES) {
+        graphNotice.value = `最多添加 ${WORKFLOW_MAX_DAG_NODES} 个处理节点。`;
+        return null;
+      }
+      if (TRANSCRIPTION_LITE && kind === "convert") {
+        graphNotice.value = "精简版暂不支持转换节点。";
+        return null;
+      }
     }
     const maxX = nodes.value.reduce((acc, item) => Math.max(acc, item.position?.x || 0), 80);
-    const offsetY = 60 + ((nodes.value.length % 3) * 110);
-    const created = createWorkflowNode(kind, { x: Math.min(maxX, 680), y: offsetY });
+    const sameKindCount = nodes.value.filter((item) => item.data?.kind === kind).length;
+    const pos = kind === "input"
+      ? { x: 40, y: 120 + sameKindCount * 320 }
+      : kind === "output"
+        ? { x: Math.max(maxX, 680), y: 120 + sameKindCount * 220 }
+        : { x: Math.min(maxX, 680), y: 60 + ((nodes.value.length % 3) * 110) };
+    const created = createWorkflowNode(kind, pos);
     nodes.value = [...nodes.value, created];
     selectedNodeId.value = created.id;
     selectedEdgeId.value = "";
     return created;
   };
 
+  const canRemoveNode = (nodeId) => {
+    const target = nodes.value.find((n) => n.id === nodeId);
+    if (!target) return false;
+    const kind = target.data?.kind;
+    if (kind === "input" || kind === "output") {
+      return nodes.value.filter((n) => n.data?.kind === kind).length > 1;
+    }
+    return true;
+  };
+
   const removeNode = (nodeId) => {
     const target = nodes.value.find((n) => n.id === nodeId);
     if (!target) return;
-    if (target.data?.kind === "input" || target.data?.kind === "output") {
-      graphNotice.value = "输入媒体和输出产物节点不可删除。";
+    if (!canRemoveNode(nodeId)) {
+      graphNotice.value = target.data?.kind === "input"
+        ? "工作流至少需要保留一个「输入媒体」节点。"
+        : "工作流至少需要保留一个「输出产物」节点。";
       return;
+    }
+    if (target.data?.kind === "input") {
+      const prevUrl = inputPreviews.value[nodeId]?.url;
+      if (prevUrl && typeof URL !== "undefined" && typeof URL.revokeObjectURL === "function") {
+        URL.revokeObjectURL(prevUrl);
+      }
+      const nextFiles = { ...inputFiles.value };
+      const nextMetas = { ...inputMetas.value };
+      const nextPreviews = { ...inputPreviews.value };
+      delete nextFiles[nodeId];
+      delete nextMetas[nodeId];
+      delete nextPreviews[nodeId];
+      inputFiles.value = nextFiles;
+      inputMetas.value = nextMetas;
+      inputPreviews.value = nextPreviews;
     }
     nodes.value = nodes.value.filter((n) => n.id !== nodeId);
     edges.value = edges.value.filter((e) => e.source !== nodeId && e.target !== nodeId);
@@ -393,24 +432,53 @@ export const useWorkflowGraph = ({ transcriptionRuntimeConfig, enhanceForm }) =>
     graphNotice.value = "已按拓扑顺序自动排版。";
   };
 
-  const setInputFile = (file) => {
-    if (inputPreviewUrl.value) {
-      URL.revokeObjectURL(inputPreviewUrl.value);
-      inputPreviewUrl.value = "";
+  const clearAllInputFiles = () => {
+    for (const preview of Object.values(inputPreviews.value)) {
+      if (preview?.url && typeof URL !== "undefined" && typeof URL.revokeObjectURL === "function") {
+        URL.revokeObjectURL(preview.url);
+      }
     }
-    inputFile.value = file || null;
-    inputMeta.value = fileMeta(file);
-    if (!file) return;
-    inputPreviewKind.value = detectMediaKind(file);
-    if (typeof URL !== "undefined" && typeof URL.createObjectURL === "function") {
-      inputPreviewUrl.value = URL.createObjectURL(file);
-    }
-    graphNotice.value = "";
+    inputFiles.value = {};
+    inputPreviews.value = {};
   };
 
-  const onChainFileChange = (event) => {
+  const setInputFile = (file, nodeId = "") => {
+    if (!file && !nodeId) {
+      clearAllInputFiles();
+      inputMetas.value = {};
+      return;
+    }
+    const targetId = nodeId || firstInputId.value;
+    const prevUrl = inputPreviews.value[targetId]?.url;
+    if (prevUrl && typeof URL !== "undefined" && typeof URL.revokeObjectURL === "function") {
+      URL.revokeObjectURL(prevUrl);
+    }
+    const nextFiles = { ...inputFiles.value };
+    const nextMetas = { ...inputMetas.value };
+    const nextPreviews = { ...inputPreviews.value };
+    if (!file) {
+      delete nextFiles[targetId];
+      delete nextMetas[targetId];
+      delete nextPreviews[targetId];
+    } else {
+      nextFiles[targetId] = file;
+      nextMetas[targetId] = fileMeta(file);
+      const kind = detectMediaKind(file);
+      const url = (typeof URL !== "undefined" && typeof URL.createObjectURL === "function" &&
+        (typeof Blob === "undefined" || file instanceof Blob))
+        ? URL.createObjectURL(file)
+        : "";
+      nextPreviews[targetId] = { url, kind };
+    }
+    inputFiles.value = nextFiles;
+    inputMetas.value = nextMetas;
+    inputPreviews.value = nextPreviews;
+    if (file) graphNotice.value = "";
+  };
+
+  const onChainFileChange = (event, nodeId = "") => {
     const files = Array.from(event?.target?.files || []);
-    setInputFile(files[0] || null);
+    setInputFile(files[0] || null, nodeId);
   };
 
   const selectedNode = computed(
@@ -421,7 +489,7 @@ export const useWorkflowGraph = ({ transcriptionRuntimeConfig, enhanceForm }) =>
     () => edges.value.find((e) => e.id === selectedEdgeId.value) || null
   );
 
-  const snapshot = () => serializeWorkflowGraph(nodes.value, edges.value, viewport.value, inputMeta.value);
+  const snapshot = () => serializeWorkflowGraph(nodes.value, edges.value, viewport.value, inputMetas.value);
   const exportJson = () => JSON.stringify(snapshot(), null, 2);
 
   const importJson = (rawText) => {
@@ -470,8 +538,21 @@ export const useWorkflowGraph = ({ transcriptionRuntimeConfig, enhanceForm }) =>
       .filter((e) => e?.source && e?.target && idSet.has(String(e.source)) && idSet.has(String(e.target)))
       .map((e) => makeEdge(String(e.source), String(e.target), edgeSourceHandle(e), e.id ? String(e.id) : ""));
 
-    setInputFile(null);
-    inputMeta.value = fileMeta(meta ?? parsed.inputMeta ?? parsed.input_meta);
+    clearAllInputFiles();
+    const rawMetas = parsed.inputMetas ?? parsed.input_metas;
+    const restoredMetas = {};
+    if (rawMetas && typeof rawMetas === "object") {
+      for (const node of restoredNodes) {
+        if (node.data?.kind === "input" && rawMetas[node.id]) {
+          restoredMetas[node.id] = fileMeta(rawMetas[node.id]);
+        }
+      }
+    } else {
+      const singleMeta = fileMeta(meta ?? parsed.inputMeta ?? parsed.input_meta);
+      const firstInput = restoredNodes.find((n) => n.data?.kind === "input");
+      if (singleMeta && firstInput) restoredMetas[firstInput.id] = singleMeta;
+    }
+    inputMetas.value = restoredMetas;
     const view = validViewport(layout?.viewport) ? layout.viewport : parsed.viewport;
     viewport.value = validViewport(view) ? { ...view } : null;
     activeTemplate.value = "";
@@ -485,21 +566,28 @@ export const useWorkflowGraph = ({ transcriptionRuntimeConfig, enhanceForm }) =>
   };
 
   const validateChain = () => {
-    const compiled = compileGraphToDag(nodes.value, edges.value, inputFile.value, {
+    const compiled = compileGraphToDag(nodes.value, edges.value, inputFiles.value, {
       isLite: TRANSCRIPTION_LITE,
     });
     return compiled.error;
   };
 
   const buildChainPayload = () => {
-    const compiled = compileGraphToDag(nodes.value, edges.value, inputFile.value, {
+    const compiled = compileGraphToDag(nodes.value, edges.value, inputFiles.value, {
       isLite: TRANSCRIPTION_LITE,
     });
     if (compiled.error || !compiled.payload) {
       throw new Error(compiled.error || "工作流配置不完整。");
     }
     const canvas = snapshot();
-    return { ...compiled.payload, canvas_snapshot: { ...canvas, input_meta: canvas.inputMeta } };
+    return {
+      ...compiled.payload,
+      canvas_snapshot: {
+        ...canvas,
+        input_meta: canvas.inputMeta,
+        ...(canvas.inputMetas ? { input_metas: canvas.inputMetas } : {}),
+      },
+    };
   };
 
 
@@ -512,6 +600,9 @@ export const useWorkflowGraph = ({ transcriptionRuntimeConfig, enhanceForm }) =>
     selectedEdge,
     inputFile,
     inputMeta,
+    inputFiles,
+    inputMetas,
+    inputPreviews,
     viewport,
     snapshot,
     restoreGraph,
@@ -521,6 +612,7 @@ export const useWorkflowGraph = ({ transcriptionRuntimeConfig, enhanceForm }) =>
     activeTemplate,
     applyTemplate,
     addNode,
+    canRemoveNode,
     removeNode,
     onConnect,
     removeEdge,
@@ -532,7 +624,7 @@ export const useWorkflowGraph = ({ transcriptionRuntimeConfig, enhanceForm }) =>
     validateChain,
     buildChainPayload,
     // 兼容旧接口字段
-    chainFiles: computed(() => (inputFile.value ? [inputFile.value] : [])),
+    chainFiles: computed(() => Object.values(inputFiles.value).filter(Boolean)),
     chainSteps: computed(() =>
       nodes.value.filter((n) => ["enhance", "convert", "transcribe"].includes(n.data?.kind))
     ),

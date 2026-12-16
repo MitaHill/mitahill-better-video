@@ -441,6 +441,7 @@ const props = defineProps({
   inputMeta: { type: Object, default: null },
   zoom: { type: Number, default: 1 },
   legacy: Boolean,
+  removable: { type: Boolean, default: null },
   runtime: { type: Object, default: null },
   chainId: { type: String, default: "" },
   output: { type: Object, default: null },
@@ -472,7 +473,9 @@ const changeConditionField = (field) => {
   props.data.state.operator = NUMERIC_CONDITION_FIELDS.has(field) ? "lt" : "eq";
   props.data.state.value = field === "has_audio" ? true : "";
 };
-const removable = computed(() => kind.value !== "input" && kind.value !== "output");
+const removable = computed(() =>
+  props.removable !== null ? props.removable : (kind.value !== "input" && kind.value !== "output")
+);
 
 const enhanceForm = computed(() => props.data?.state?.enhanceForm || null);
 const transcribeForm = computed(() => props.data?.state?.transcribeForm || null);

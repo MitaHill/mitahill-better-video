@@ -32,10 +32,11 @@
           :selected="nodeProps.id === workflow.selectedNodeId.value"
           :get-field-policy="getFieldPolicy"
           :transcription-runtime-config="transcriptionRuntimeConfig"
-          :input-file="workflow.inputFile.value"
-          :input-preview-url="workflow.inputPreviewUrl.value"
-          :input-preview-kind="workflow.inputPreviewKind.value"
-          :input-meta="workflow.inputMeta.value"
+          :input-file="workflow.inputFiles.value[nodeProps.id] || null"
+          :input-preview-url="workflow.inputPreviews.value[nodeProps.id]?.url || ''"
+          :input-preview-kind="workflow.inputPreviews.value[nodeProps.id]?.kind || 'video'"
+          :input-meta="workflow.inputMetas.value[nodeProps.id] || null"
+          :removable="workflow.canRemoveNode(nodeProps.id)"
           :zoom="viewport.zoom"
           :legacy="workflow.legacy.value"
           :runtime="runtime.nodeRuntime.value[nodeProps.id]"
@@ -45,7 +46,7 @@
           :resume-task="workflow.resumeTask"
           :output-summary="nodeProps.data.kind === 'output' ? outputSummary(nodeProps.id) : ''"
           :run-status-text="runStatusText"
-          :on-file-change="workflow.onChainFileChange"
+          :on-file-change="(event) => workflow.onChainFileChange(event, nodeProps.id)"
           :on-remove="workflow.removeNode"
         />
       </template>
@@ -213,12 +214,14 @@ const vLocalizeControls = {
   },
 };
 const nodeOptions = [
+  { kind: "input", label: "输入媒体" },
   { kind: "enhance", label: "超分增强" },
   { kind: "transcribe", label: "转录与翻译" },
   { kind: "condition", label: "条件判断" },
   { kind: "gate", label: "人工确认" },
+  { kind: "output", label: "输出产物" },
 ];
-if (!TRANSCRIPTION_LITE) nodeOptions.push({ kind: "convert", label: "格式转换" });
+if (!TRANSCRIPTION_LITE) nodeOptions.splice(3, 0, { kind: "convert", label: "格式转换" });
 
 const importInput = ref(null);
 const retryFileInput = ref(null);
@@ -261,7 +264,12 @@ const addNode = (kind) => {
 };
 
 const onRetryFileChange = (event) => {
-  if (event.target.files?.length) props.workflow.onChainFileChange(event);
+  if (event.target.files?.length) {
+    const missing = props.workflow.nodes.value.find(
+      (n) => n.data?.kind === "input" && !props.workflow.inputFiles.value[n.id]
+    );
+    props.workflow.onChainFileChange(event, missing?.id || "");
+  }
   event.target.value = "";
 };
 

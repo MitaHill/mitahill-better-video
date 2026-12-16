@@ -331,3 +331,61 @@ test("gate allows multiple upstream inputs and compiles a valid topological DAG"
     ]
   );
 });
+
+test("supports multiple input and output nodes in compiler and graph state", () => {
+  const nodes = [
+    makeNode("in1", "input"),
+    makeNode("in2", "input"),
+    makeNode("enh", "enhance"),
+    makeNode("tr", "transcribe"),
+    makeNode("out1", "output"),
+    makeNode("out2", "output"),
+  ];
+  const edges = [
+    { source: "in1", target: "enh" },
+    { source: "enh", target: "out1" },
+    { source: "in2", target: "tr" },
+    { source: "tr", target: "out2" },
+  ];
+  const missing = compileGraphToDag(nodes, edges, { in1: { name: "a.mp4", size: 10 } });
+  assert.match(missing.error, /输入文件/);
+
+  const files = { in1: { name: "a.mp4", size: 10 }, in2: { name: "b.mp4", size: 20 } };
+  const compiled = compileGraphToChain(nodes, edges, files);
+  assert.equal(compiled.error, "");
+  assert.deepEqual(compiled.payload.graph.inputs, ["in1", "in2"]);
+  assert.deepEqual(Object.keys(compiled.payload.files), ["in1", "in2"]);
+  assert.deepEqual(
+    compiled.payload.graph.edges,
+    [{ source: "in1", target: "enh" }, { source: "in2", target: "tr" }]
+  );
+
+  const scope = effectScope();
+  try {
+    const workflow = scope.run(() => useWorkflowGraph({}));
+    workflow.applyTemplate("enhance_transcribe");
+    const firstIn = workflow.nodes.value.find((n) => n.data.kind === "input");
+    const firstOut = workflow.nodes.value.find((n) => n.data.kind === "output");
+    assert.equal(workflow.canRemoveNode(firstIn.id), false);
+    assert.equal(workflow.canRemoveNode(firstOut.id), false);
+
+    const secondIn = workflow.addNode("input");
+    const secondOut = workflow.addNode("output");
+    assert.equal(workflow.canRemoveNode(firstIn.id), true);
+    assert.equal(workflow.canRemoveNode(secondIn.id), true);
+    assert.equal(workflow.canRemoveNode(secondOut.id), true);
+
+    workflow.setInputFile({ name: "first.mp4", size: 100 }, firstIn.id);
+    workflow.setInputFile({ name: "second.mp4", size: 200 }, secondIn.id);
+    const saved = JSON.parse(workflow.exportJson());
+    assert.equal(saved.inputMetas[firstIn.id].name, "first.mp4");
+    assert.equal(saved.inputMetas[secondIn.id].name, "second.mp4");
+
+    workflow.removeNode(secondIn.id);
+    workflow.removeNode(secondOut.id);
+    assert.equal(workflow.canRemoveNode(firstIn.id), false);
+    assert.equal(workflow.canRemoveNode(firstOut.id), false);
+  } finally {
+    scope.stop();
+  }
+});

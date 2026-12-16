@@ -23,9 +23,9 @@ const request = async (url, body, method = "PUT") => {
   return data;
 };
 
-export const splitSnapshot = ({ nodes, edges, viewport, inputMeta }) => ({
+export const splitSnapshot = ({ nodes, edges, viewport, inputMeta, inputMetas }) => ({
   layout: { positions: Object.fromEntries(nodes.map((node) => [node.id, node.position])), viewport },
-  definition: JSON.stringify({ nodes: nodes.map(({ position, ...node }) => node), edges, inputMeta }),
+  definition: JSON.stringify({ nodes: nodes.map(({ position, ...node }) => node), edges, inputMeta, inputMetas }),
 });
 
 // 早期批次只有子任务，无法推断分支、参数或原始坐标。

@@ -149,18 +149,31 @@ export const validateConnection = (nodes, edges, connection, { allowBranching = 
 
 const invalidGraph = (error) => ({ error, payload: null, orderedNodeIds: [] });
 
-export const compileGraphToDag = (nodes, edges, file, { isLite = false } = {}) => {
-  if (!file) return invalidGraph("请先在「输入媒体」节点选择输入文件。");
+const isFileObject = (value) => Boolean(value && typeof value === "object" && typeof value.name === "string");
 
+export const compileGraphToDag = (nodes, edges, fileOrMap, { isLite = false } = {}) => {
   nodes = nodes || [];
   const inputNodes = nodes.filter((node) => node.data?.kind === "input");
-  if (inputNodes.length !== 1) {
-    return invalidGraph("工作流必须且只能包含一个「输入媒体」节点。");
+  if (!inputNodes.length) {
+    return invalidGraph("工作流至少需要包含一个「输入媒体」节点。");
   }
-  const inputId = inputNodes[0].id;
+  const inputIds = inputNodes.map((node) => node.id);
+  const inputIdSet = new Set(inputIds);
   const nodeMap = new Map(nodes.map((node) => [node.id, node]));
   if (nodes.some((node) => typeof node.id !== "string" || !node.id.trim()) || nodeMap.size !== nodes.length) {
     return invalidGraph("工作流节点必须有非空且唯一的编号。");
+  }
+
+  let inputFileMap = {};
+  if (isFileObject(fileOrMap)) {
+    inputFileMap[inputIds[0]] = fileOrMap;
+  } else if (fileOrMap && typeof fileOrMap === "object") {
+    inputFileMap = fileOrMap;
+  }
+
+  const singleInput = inputNodes.length === 1;
+  if (singleInput && !inputFileMap[inputIds[0]]) {
+    return invalidGraph("请先在「输入媒体」节点选择输入文件。");
   }
 
   const processing = nodes.filter(isWorkflowStep);
@@ -168,7 +181,7 @@ export const compileGraphToDag = (nodes, edges, file, { isLite = false } = {}) =
   if (processing.length > WORKFLOW_MAX_DAG_NODES) {
     return invalidGraph(`一条工作流最多包含 ${WORKFLOW_MAX_DAG_NODES} 个处理节点。`);
   }
-  if (processing.some((node) => node.id === "input")) {
+  if (processing.some((node) => node.id === "input" || inputIdSet.has(node.id))) {
     return invalidGraph("处理节点不能使用输入节点的保留编号。");
   }
   if (isLite && processing.some((node) => node.data.kind === "convert")) {
@@ -188,6 +201,16 @@ export const compileGraphToDag = (nodes, edges, file, { isLite = false } = {}) =
       return invalidGraph("该转换模式会产出多个文件，只能作为分支末步。");
     }
     children.get(edge.source).push(edge);
+  }
+
+  if (!singleInput) {
+    const activeInputIds = inputIds.filter((id) => (children.get(id) || []).length > 0);
+    if (!activeInputIds.length) {
+      return invalidGraph("请至少将一个「输入媒体」节点连接到处理节点。");
+    }
+    if (activeInputIds.some((id) => !inputFileMap[id])) {
+      return invalidGraph("请为每个已连接的「输入媒体」节点选择输入文件。");
+    }
   }
 
   for (const node of processing) {
@@ -212,19 +235,20 @@ export const compileGraphToDag = (nodes, edges, file, { isLite = false } = {}) =
       indegree.set(edge.target, (indegree.get(edge.target) || 0) + 1);
     }
   }
-  const ordered = [inputId];
+  const ordered = [...inputIds];
   const graphEdges = [];
   for (let i = 0; i < ordered.length; i += 1) {
     const source = ordered[i];
     for (const edge of children.get(source)) {
       const branch = edgeSourceHandle(edge);
-      graphEdges.push({ source: source === inputId ? "input" : source, target: edge.target, ...(branch && { branch }) });
+      const edgeSource = singleInput && source === inputIds[0] ? "input" : source;
+      graphEdges.push({ source: edgeSource, target: edge.target, ...(branch && { branch }) });
       const nextDegree = (indegree.get(edge.target) || 0) - 1;
       indegree.set(edge.target, nextDegree);
       if (nextDegree === 0) ordered.push(edge.target);
     }
   }
-  const orderedNodeIds = ordered.slice(1);
+  const orderedNodeIds = ordered.slice(inputIds.length);
   if (orderedNodeIds.length !== processing.length) {
     return invalidGraph("存在未连接到输入媒体的处理节点。");
   }
@@ -237,14 +261,22 @@ export const compileGraphToDag = (nodes, edges, file, { isLite = false } = {}) =
     if (params.max_retries) step.max_retries = params.max_retries;
     return step;
   });
-  return { error: "", payload: { file, graph: { nodes: graphNodes, edges: graphEdges } }, orderedNodeIds };
+  if (singleInput) {
+    return { error: "", payload: { file: inputFileMap[inputIds[0]], graph: { nodes: graphNodes, edges: graphEdges } }, orderedNodeIds };
+  }
+  const usedInputs = inputIds.filter((id) => (children.get(id) || []).length > 0);
+  const files = Object.fromEntries(usedInputs.map((id) => [id, inputFileMap[id]]));
+  return { error: "", payload: { files, graph: { inputs: usedInputs, nodes: graphNodes, edges: graphEdges } }, orderedNodeIds };
 };
 
-export const compileGraphToChain = (nodes, edges, file, options) => {
-  const compiled = compileGraphToDag(nodes, edges, file, options);
+export const compileGraphToChain = (nodes, edges, fileOrMap, options) => {
+  const compiled = compileGraphToDag(nodes, edges, fileOrMap, options);
   if (compiled.error) return compiled;
 
-  if (compiled.payload.graph.nodes.some(({ category }) => category === "condition" || category === "gate") ||
+  const inputCount = (nodes || []).filter((n) => n.data?.kind === "input").length;
+  const outputCount = (nodes || []).filter((n) => n.data?.kind === "output").length;
+  if (inputCount > 1 || outputCount > 1 ||
+      compiled.payload.graph.nodes.some(({ category }) => category === "condition" || category === "gate") ||
       (edges || []).some(edgeSourceHandle)) {
     return compiled;
   }
@@ -258,7 +290,7 @@ export const compileGraphToChain = (nodes, edges, file, options) => {
   if (steps.length > WORKFLOW_MAX_STEPS) {
     return invalidGraph(`一条线性工作流最多包含 ${WORKFLOW_MAX_STEPS} 个处理节点。`);
   }
-  return { ...compiled, payload: { file, steps } };
+  return { ...compiled, payload: { file: compiled.payload.file, steps } };
 };
 
 const coordinate = (value) => Number.isFinite(value) && value !== 0 ? value : 0;
@@ -273,23 +305,39 @@ export const fileMeta = (file) => file ? {
   size: Number.isFinite(file.size) ? file.size : 0,
 } : null;
 
-export const serializeWorkflowGraph = (nodes, edges, viewport, inputMeta) => ({
-  version: 1,
-  viewport: validViewport(viewport) ? { ...positionOf(viewport), zoom: viewport.zoom } : {},
-  inputMeta: fileMeta(inputMeta),
-  nodes: (nodes || []).map((n) => ({
-    id: n.id,
-    kind: n.data?.kind,
-    position: positionOf(n.position),
-    params: n.data?.kind === "condition"
-      ? { ...n.data.state }
-      : isWorkflowStep(n) ? buildNodeStepParams(n) : undefined,
-  })),
-  edges: (edges || []).map((e) => ({
-    id: e.id,
-    source: e.source,
-    target: e.target,
-    sourceHandle: edgeSourceHandle(e),
-    ...(edgeSourceHandle(e) && { branch: edgeSourceHandle(e) }),
-  })),
-});
+export const serializeWorkflowGraph = (nodes, edges, viewport, inputMetaOrMap) => {
+  const inputNodes = (nodes || []).filter((n) => n.data?.kind === "input");
+  const inputMetas = {};
+  let primaryMeta = null;
+  if (inputMetaOrMap && typeof inputMetaOrMap === "object" && !("name" in inputMetaOrMap)) {
+    for (const n of inputNodes) {
+      const m = fileMeta(inputMetaOrMap[n.id]);
+      if (m) inputMetas[n.id] = m;
+    }
+    primaryMeta = inputNodes.map((n) => inputMetas[n.id]).find(Boolean) || null;
+  } else {
+    primaryMeta = fileMeta(inputMetaOrMap);
+    if (primaryMeta && inputNodes[0]) inputMetas[inputNodes[0].id] = primaryMeta;
+  }
+  return {
+    version: 1,
+    viewport: validViewport(viewport) ? { ...positionOf(viewport), zoom: viewport.zoom } : {},
+    inputMeta: primaryMeta,
+    ...(Object.keys(inputMetas).length ? { inputMetas } : {}),
+    nodes: (nodes || []).map((n) => ({
+      id: n.id,
+      kind: n.data?.kind,
+      position: positionOf(n.position),
+      params: n.data?.kind === "condition"
+        ? { ...n.data.state }
+        : isWorkflowStep(n) ? buildNodeStepParams(n) : undefined,
+    })),
+    edges: (edges || []).map((e) => ({
+      id: e.id,
+      source: e.source,
+      target: e.target,
+      sourceHandle: edgeSourceHandle(e),
+      ...(edgeSourceHandle(e) && { branch: edgeSourceHandle(e) }),
+    })),
+  };
+};

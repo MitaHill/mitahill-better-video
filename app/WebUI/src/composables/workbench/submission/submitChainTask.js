@@ -10,7 +10,14 @@ export const submitChainTask = async ({ chain, parseJsonSafe, taskIds, setStatus
   if (pool.available === 0 || pool.used >= pool.capacity) throw poolFull(pool.capacity);
 
   const data = new FormData();
-  data.append("file", payload.file);
+  if (payload.files && typeof payload.files === "object") {
+    for (const [nodeId, file] of Object.entries(payload.files)) {
+      data.append("files", file);
+      data.append("file_node_ids", nodeId);
+    }
+  } else {
+    data.append("file", payload.file);
+  }
   data.append("graph", JSON.stringify(payload.graph));
   data.append("canvas_snapshot", JSON.stringify(payload.canvas_snapshot));
   const response = await fetch("/api/chains", { method: "POST", body: data });

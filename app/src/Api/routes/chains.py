@@ -22,11 +22,28 @@ def pool_status():
 
 @bp.post("/api/chains")
 def create_task_chain():
-    upload = request.files.get("file")
-    if not upload or not upload.filename:
-        return jsonify(error="请选择输入文件"), 400
+    multi_files = request.files.getlist("files")
+    multi_node_ids = request.form.getlist("file_node_ids")
+    if multi_files or multi_node_ids:
+        if not multi_files or len(multi_files) != len(multi_node_ids):
+            return jsonify(error="多输入文件与输入节点编号数量不匹配"), 400
+        uploads = {}
+        for node_id, item in zip(multi_node_ids, multi_files):
+            clean_id = str(node_id or "").strip()
+            if not clean_id or clean_id in uploads:
+                return jsonify(error="输入节点编号无效或重复"), 400
+            if not item or not item.filename:
+                return jsonify(error=f"输入节点 {clean_id} 缺少文件"), 400
+            uploads[clean_id] = item
+        upload = uploads
+    else:
+        upload = request.files.get("file")
+        if not upload or not upload.filename:
+            return jsonify(error="请选择输入文件"), 400
 
     field = "graph" if "graph" in request.form else "steps"
+    if isinstance(upload, dict) and field != "graph":
+        return jsonify(error="多输入工作流必须使用 graph 模式提交"), 400
     try:
         definition = json.loads(request.form.get(field, ""))
     except ValueError:

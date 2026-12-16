@@ -1113,6 +1113,75 @@ class ChainDatabaseTests(unittest.TestCase):
         chain.recover_chains()
         self.assertEqual(db.get_unfinished_tasks(), [])
 
+    def test_multi_input_and_multi_output_dag_chain(self):
+        graph = {
+            "inputs": ["in1", "in2"],
+            "nodes": [
+                {"id": "step_a", "category": "transcribe", "params": {"transcribe_mode": "srt"}},
+                {"id": "step_b", "category": "transcribe", "params": {"transcribe_mode": "srt"}},
+            ],
+            "edges": [
+                {"source": "in1", "target": "step_a"},
+                {"source": "in2", "target": "step_b"},
+            ],
+        }
+        canvas = {
+            "version": 1,
+            "nodes": [
+                {"id": "in1", "kind": "input", "position": {"x": 0, "y": 0}},
+                {"id": "in2", "kind": "input", "position": {"x": 0, "y": 200}},
+                {"id": "step_a", "kind": "transcribe", "position": {"x": 300, "y": 0}},
+                {"id": "step_b", "kind": "transcribe", "position": {"x": 300, "y": 200}},
+                {"id": "out1", "kind": "output", "position": {"x": 600, "y": 0}},
+                {"id": "out2", "kind": "output", "position": {"x": 600, "y": 200}},
+            ],
+            "edges": [
+                {"source": "in1", "target": "step_a"},
+                {"source": "step_a", "target": "out1"},
+                {"source": "in2", "target": "step_b"},
+                {"source": "step_b", "target": "out2"},
+            ],
+        }
+        client = create_app().test_client()
+        with patch("app.src.Utils.media_items.ffprobe_info", return_value=dict(FAKE_PROBE)):
+            resp = client.post(
+                "/api/chains",
+                data={
+                    "files": [(io.BytesIO(b"video-one"), "one.mp4"), (io.BytesIO(b"video-two"), "two.mp4")],
+                    "file_node_ids": ["in1", "in2"],
+                    "graph": json.dumps(graph),
+                    "canvas_snapshot": json.dumps(canvas),
+                },
+                content_type="multipart/form-data",
+            )
+        self.assertEqual(resp.status_code, 201, resp.json)
+        chain_id = resp.json["chain_id"]
+        task_a = resp.json["node_task_map"]["step_a"]
+        task_b = resp.json["node_task_map"]["step_b"]
+        info_a = json.loads(db.get_task(task_a)["video_info"])
+        info_b = json.loads(db.get_task(task_b)["video_info"])
+        self.assertEqual(db.get_task(task_a)["status"], "PENDING")
+        self.assertEqual(db.get_task(task_b)["status"], "PENDING")
+        self.assertTrue(info_a["upload_path"].endswith("one.mp4"))
+        self.assertTrue(info_b["upload_path"].endswith("two.mp4"))
+
+        res_a = self.output_root / f"run_{task_a}" / "results" / "a.srt"
+        res_b = self.output_root / f"run_{task_b}" / "results" / "b.srt"
+        res_a.parent.mkdir(parents=True, exist_ok=True)
+        res_b.parent.mkdir(parents=True, exist_ok=True)
+        res_a.write_text("sub-a", encoding="utf-8")
+        res_b.write_text("sub-b", encoding="utf-8")
+        db.update_task_status(task_a, "COMPLETED", progress=100, result_path=str(res_a))
+        db.update_task_status(task_b, "COMPLETED", progress=100, result_path=str(res_b))
+
+        canvas_resp = client.get(f"/api/chains/{chain_id}/canvas").json
+        out_map = {item["node_id"]: item for item in canvas_resp["output_nodes"]}
+        self.assertEqual(set(out_map.keys()), {"out1", "out2"})
+        self.assertTrue(out_map["out1"]["result_available"])
+        self.assertTrue(out_map["out2"]["result_available"])
+        self.assertEqual(client.get(f"/api/chains/{chain_id}/outputs/out1/result").data, b"sub-a")
+        self.assertEqual(client.get(f"/api/chains/{chain_id}/outputs/out2/result").data, b"sub-b")
+
 
 if __name__ == "__main__":
     unittest.main()
