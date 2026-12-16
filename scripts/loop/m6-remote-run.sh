@@ -3,6 +3,9 @@
 set -euo pipefail
 
 REPO=kindmitaishere/mitahill-better-video-transcription-lite
+LOCAL_REPO=better-video
+LOCAL_IMAGE="${LOCAL_REPO}:latest"
+ROLLBACK_IMAGE="${LOCAL_REPO}:rollback"
 SERVICE=transcription-lite
 COMPOSE_FILE="${COMPOSE_FILE:-compose.yaml}"
 IMAGE_REF="${IMAGE_REF:-$REPO:${TAG:-latest}}"
@@ -64,15 +67,17 @@ check_idle() {
 }
 
 cleanup_old_images() {
-  local active_id="$1"
-  local keep_id="${2:-}"
-  local ref id
-  while read -r ref id; do
+  local ref
+  while read -r ref; do
     [ -n "$ref" ] || continue
-    [ "$id" = "$active_id" ] && continue
-    [ -n "$keep_id" ] && [ "$id" = "$keep_id" ] && continue
     docker rmi "$ref" 2>/dev/null || true
-  done < <(docker images --no-trunc --format '{{.Repository}}:{{.Tag}} {{.ID}}' "$REPO" | awk '$1 !~ /:<none>$/')
+  done < <(docker images --no-trunc --format '{{.Repository}}:{{.Tag}}' "$REPO" | awk '$1 !~ /:<none>$/')
+  while read -r ref; do
+    [ -n "$ref" ] || continue
+    [ "$ref" = "$LOCAL_IMAGE" ] && continue
+    docker rmi "$ref" 2>/dev/null || true
+  done < <(docker images --no-trunc --format '{{.Repository}}:{{.Tag}}' "$LOCAL_REPO" | awk '$1 !~ /:<none>$/')
+  rm -f .deploy-rollback-image
   docker image prune -f >/dev/null 2>&1 || true
 }
 
@@ -96,31 +101,33 @@ digest=$(docker image inspect "$IMAGE_REF" --format '{{range .RepoDigests}}{{pri
 compose config --quiet
 check_idle
 
-rollback_tag=""
-if [ -n "$old" ]; then
-  rollback_tag="$REPO:rollback-$(date +%Y%m%d-%H%M%S)"
-  docker tag "$old" "$rollback_tag"
-  printf '%s\n' "$rollback_tag" > .deploy-rollback-image
-  echo "回滚镜像已保留：$rollback_tag ($old)"
+has_rollback=0
+if [ -n "$old" ] && [ "$old" != "$new" ]; then
+  docker tag "$old" "$ROLLBACK_IMAGE"
+  printf '%s\n' "$ROLLBACK_IMAGE" > .deploy-rollback-image
+  has_rollback=1
 fi
 
-write_image "$digest"
-echo "-- 切换到 $digest"
+docker tag "$new" "$LOCAL_IMAGE"
+write_image "$LOCAL_IMAGE"
+echo "-- 切换到 $LOCAL_IMAGE ($digest)"
 if compose up -d --pull never --force-recreate "$SERVICE" && wait_healthy; then
-  cleanup_old_images "$new" "$old"
-  echo "部署成功：$IMAGE_REF -> $digest"
+  cleanup_old_images
+  echo "部署成功：$IMAGE_REF -> $LOCAL_IMAGE ($digest)"
   compose ps
   exit 0
 fi
 
 echo "新版本启动或健康检查失败" >&2
 compose logs --tail=50 "$SERVICE" >&2 || true
-if [ -n "$rollback_tag" ]; then
-  write_image "$rollback_tag"
+if [ "$has_rollback" = "1" ]; then
+  docker tag "$ROLLBACK_IMAGE" "$LOCAL_IMAGE"
+  write_image "$LOCAL_IMAGE"
   if compose up -d --pull never --force-recreate "$SERVICE" && wait_healthy; then
-    echo "已恢复上一版本：$rollback_tag" >&2
+    cleanup_old_images
+    echo "已恢复上一版本：$LOCAL_IMAGE" >&2
   else
-    echo "回滚失败，需要人工处理；上一镜像保留为 $rollback_tag" >&2
+    echo "回滚失败，需要人工处理；上一镜像保留为 $ROLLBACK_IMAGE" >&2
   fi
 fi
 exit 1
