@@ -1143,7 +1143,11 @@ class ChainDatabaseTests(unittest.TestCase):
             ],
         }
         client = create_app().test_client()
-        with patch("app.src.Utils.media_items.ffprobe_info", return_value=dict(FAKE_PROBE)):
+        out_root = self.root / "output"
+        with (
+            patch.multiple(chains, OUTPUT_ROOT=out_root, UPLOAD_ROOT=self.root / "upload"),
+            patch("app.src.Utils.media_items.ffprobe_info", return_value=dict(FAKE_PROBE)),
+        ):
             resp = client.post(
                 "/api/chains",
                 data={
@@ -1154,33 +1158,33 @@ class ChainDatabaseTests(unittest.TestCase):
                 },
                 content_type="multipart/form-data",
             )
-        self.assertEqual(resp.status_code, 201, resp.json)
-        chain_id = resp.json["chain_id"]
-        task_a = resp.json["node_task_map"]["step_a"]
-        task_b = resp.json["node_task_map"]["step_b"]
-        info_a = json.loads(db.get_task(task_a)["video_info"])
-        info_b = json.loads(db.get_task(task_b)["video_info"])
-        self.assertEqual(db.get_task(task_a)["status"], "PENDING")
-        self.assertEqual(db.get_task(task_b)["status"], "PENDING")
-        self.assertTrue(info_a["upload_path"].endswith("one.mp4"))
-        self.assertTrue(info_b["upload_path"].endswith("two.mp4"))
+            self.assertEqual(resp.status_code, 201, resp.json)
+            chain_id = resp.json["chain_id"]
+            task_a = resp.json["node_task_map"]["step_a"]
+            task_b = resp.json["node_task_map"]["step_b"]
+            info_a = json.loads(db.get_task(task_a)["video_info"])
+            info_b = json.loads(db.get_task(task_b)["video_info"])
+            self.assertEqual(db.get_task(task_a)["status"], "PENDING")
+            self.assertEqual(db.get_task(task_b)["status"], "PENDING")
+            self.assertTrue(info_a["upload_path"].endswith("one.mp4"))
+            self.assertTrue(info_b["upload_path"].endswith("two.mp4"))
 
-        res_a = self.output_root / f"run_{task_a}" / "results" / "a.mp4"
-        res_b = self.output_root / f"run_{task_b}" / "results" / "b.mp4"
-        res_a.parent.mkdir(parents=True, exist_ok=True)
-        res_b.parent.mkdir(parents=True, exist_ok=True)
-        res_a.write_bytes(b"out-a")
-        res_b.write_bytes(b"out-b")
-        db.update_task_status(task_a, "COMPLETED", progress=100, result_path=str(res_a))
-        db.update_task_status(task_b, "COMPLETED", progress=100, result_path=str(res_b))
+            res_a = out_root / f"run_{task_a}" / "results" / "a.mp4"
+            res_b = out_root / f"run_{task_b}" / "results" / "b.mp4"
+            res_a.parent.mkdir(parents=True, exist_ok=True)
+            res_b.parent.mkdir(parents=True, exist_ok=True)
+            res_a.write_bytes(b"out-a")
+            res_b.write_bytes(b"out-b")
+            db.update_task_status(task_a, "COMPLETED", progress=100, result_path=str(res_a))
+            db.update_task_status(task_b, "COMPLETED", progress=100, result_path=str(res_b))
 
-        canvas_resp = client.get(f"/api/chains/{chain_id}/canvas").json
-        out_map = {item["node_id"]: item for item in canvas_resp["output_nodes"]}
-        self.assertEqual(set(out_map.keys()), {"out1", "out2"})
-        self.assertTrue(out_map["out1"]["result_available"])
-        self.assertTrue(out_map["out2"]["result_available"])
-        self.assertEqual(client.get(f"/api/chains/{chain_id}/outputs/out1/result").data, b"out-a")
-        self.assertEqual(client.get(f"/api/chains/{chain_id}/outputs/out2/result").data, b"out-b")
+            canvas_resp = client.get(f"/api/chains/{chain_id}/canvas").json
+            out_map = {item["node_id"]: item for item in canvas_resp["output_nodes"]}
+            self.assertEqual(set(out_map.keys()), {"out1", "out2"})
+            self.assertTrue(out_map["out1"]["result_available"])
+            self.assertTrue(out_map["out2"]["result_available"])
+            self.assertEqual(client.get(f"/api/chains/{chain_id}/outputs/out1/result").data, b"out-a")
+            self.assertEqual(client.get(f"/api/chains/{chain_id}/outputs/out2/result").data, b"out-b")
 
 
 if __name__ == "__main__":
