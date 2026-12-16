@@ -1117,8 +1117,8 @@ class ChainDatabaseTests(unittest.TestCase):
         graph = {
             "inputs": ["in1", "in2"],
             "nodes": [
-                {"id": "step_a", "category": "transcribe", "params": {"transcribe_mode": "srt"}},
-                {"id": "step_b", "category": "transcribe", "params": {"transcribe_mode": "srt"}},
+                {"id": "step_a", "category": "enhance", "params": {"input_type": "Video", "scale": 2}},
+                {"id": "step_b", "category": "enhance", "params": {"input_type": "Video", "scale": 2}},
             ],
             "edges": [
                 {"source": "in1", "target": "step_a"},
@@ -1130,8 +1130,8 @@ class ChainDatabaseTests(unittest.TestCase):
             "nodes": [
                 {"id": "in1", "kind": "input", "position": {"x": 0, "y": 0}},
                 {"id": "in2", "kind": "input", "position": {"x": 0, "y": 200}},
-                {"id": "step_a", "kind": "transcribe", "position": {"x": 300, "y": 0}},
-                {"id": "step_b", "kind": "transcribe", "position": {"x": 300, "y": 200}},
+                {"id": "step_a", "kind": "enhance", "position": {"x": 300, "y": 0}},
+                {"id": "step_b", "kind": "enhance", "position": {"x": 300, "y": 200}},
                 {"id": "out1", "kind": "output", "position": {"x": 600, "y": 0}},
                 {"id": "out2", "kind": "output", "position": {"x": 600, "y": 200}},
             ],
@@ -1165,12 +1165,12 @@ class ChainDatabaseTests(unittest.TestCase):
         self.assertTrue(info_a["upload_path"].endswith("one.mp4"))
         self.assertTrue(info_b["upload_path"].endswith("two.mp4"))
 
-        res_a = self.output_root / f"run_{task_a}" / "results" / "a.srt"
-        res_b = self.output_root / f"run_{task_b}" / "results" / "b.srt"
+        res_a = self.output_root / f"run_{task_a}" / "results" / "a.mp4"
+        res_b = self.output_root / f"run_{task_b}" / "results" / "b.mp4"
         res_a.parent.mkdir(parents=True, exist_ok=True)
         res_b.parent.mkdir(parents=True, exist_ok=True)
-        res_a.write_text("sub-a", encoding="utf-8")
-        res_b.write_text("sub-b", encoding="utf-8")
+        res_a.write_bytes(b"out-a")
+        res_b.write_bytes(b"out-b")
         db.update_task_status(task_a, "COMPLETED", progress=100, result_path=str(res_a))
         db.update_task_status(task_b, "COMPLETED", progress=100, result_path=str(res_b))
 
@@ -1179,8 +1179,8 @@ class ChainDatabaseTests(unittest.TestCase):
         self.assertEqual(set(out_map.keys()), {"out1", "out2"})
         self.assertTrue(out_map["out1"]["result_available"])
         self.assertTrue(out_map["out2"]["result_available"])
-        self.assertEqual(client.get(f"/api/chains/{chain_id}/outputs/out1/result").data, b"sub-a")
-        self.assertEqual(client.get(f"/api/chains/{chain_id}/outputs/out2/result").data, b"sub-b")
+        self.assertEqual(client.get(f"/api/chains/{chain_id}/outputs/out1/result").data, b"out-a")
+        self.assertEqual(client.get(f"/api/chains/{chain_id}/outputs/out2/result").data, b"out-b")
 
 
 if __name__ == "__main__":
