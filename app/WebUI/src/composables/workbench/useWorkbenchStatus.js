@@ -110,7 +110,7 @@ export const useWorkbenchStatus = ({ parseJsonSafe, openChain }) => {
 
   const syncLiveFromStatus = (task) => {
     if (!task) return;
-    const category = String(task?.task_params?.task_category || "").trim().toLowerCase();
+    const category = String(task.task_params?.task_category || task.task_category || "").trim().toLowerCase();
     const taskProgress = task?.task_progress || {};
     const segmentProgress = task?.segment_progress || {};
     const gpuLive = task?.gpu_live || {};
@@ -130,14 +130,17 @@ export const useWorkbenchStatus = ({ parseJsonSafe, openChain }) => {
     }
 
     if (category === "enhance") {
+      live.stage = String(task.status === "PROCESSING" ? task.stage || "" : task.status || "").toLowerCase();
       live.itemIndex = toNumber(segmentProgress.segment_index, live.itemIndex);
-      live.unitDone = toNumber(segmentProgress.last_done_frame, live.unitDone);
-      live.unitTotal = toNumber(segmentProgress.total_frames, live.unitTotal);
-      live.unitLabel = live.unitTotal ? "帧" : live.unitLabel;
       live.segmentIndex = live.itemIndex;
       live.segmentCount = live.itemCount;
-      live.segmentFrame = live.unitDone;
-      live.segmentTotal = live.unitTotal;
+      live.segmentFrame = toNumber(segmentProgress.last_done_frame, live.segmentFrame);
+      live.segmentTotal = toNumber(segmentProgress.total_frames, live.segmentTotal);
+      // 与实时事件一致，卡片使用全片计数，分段计数单独保留。
+      live.unitDone = toNumber(task.unit_done, live.segmentFrame);
+      live.unitTotal = toNumber(task.unit_total, live.segmentTotal);
+      live.unitLabel = live.unitTotal ? "帧" : "";
+      live.totalFrame = live.unitDone;
     }
   };
 

@@ -246,6 +246,9 @@ class SegmentFramePipelineTests(unittest.TestCase):
             path.write_bytes(data)
 
         def emit(payload):
+            if payload["stage"] == "encode":
+                self.assertEqual(threading.get_ident(), caller)
+                return
             self.assertIn(threading.get_ident(), writer_threads)
             self.assertEqual(payload["preview_frame"], payload["segment_frame"])
 
@@ -273,7 +276,9 @@ class SegmentFramePipelineTests(unittest.TestCase):
         self.assertNotIn(caller, writer_threads)
         self.assertEqual(model.infer_prepared.call_count, 3)
         self.assertEqual(model.prepare_input.call_count, 3)
-        self.assertEqual([call.args[0]["segment_frame"] for call in sent.call_args_list], [1, 2, 3, 4])
+        events = [call.args[0] for call in sent.call_args_list]
+        self.assertEqual([event["segment_frame"] for event in events[:-1]], [1, 2, 3, 4])
+        self.assertEqual((events[-1]["stage"], events[-1]["progress"]), ("encode", 96))
         self.assertEqual(progress.call_args.args[-1], 4)
         self.assertEqual(original.read_bytes(), b"last")
         self.assertEqual(upscaled.read_bytes(), b"lastlast")

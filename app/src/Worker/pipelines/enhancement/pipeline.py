@@ -19,17 +19,28 @@ from app.src.Utils.ffmpeg import (
 )
 from app.src.Utils.preview_cache import set_preview_from_path, clear_task as clear_preview_cache
 from app.src.Utils.media_items import task_run_directory
+from app.src.Media.segmenter import enhance_progress, process_video_with_model
 from app.src.Media.upscaler import build_model
 from app.src.Notifications.events import send_event
 from .preview import generate_previews
 
 logger = logging.getLogger("PROCESSOR")
 
+
+def _estimate_frames(path):
+    frames = get_video_total_frames(path)
+    if frames > 0:
+        return frames
+    return max(1, round(get_video_duration(path) * get_video_fps(path)))
+
+
 def process_enhancement_task(task):
     task_id = task['task_id']
     logger.info(f"=== Starting Task Processor: {task_id} ===")
 
-    def _emit_status(progress, message, stage):
+    def report(progress, message, stage, done=0, total=0, **extra):
+        units = {"unit_done": done, "unit_total": total, "unit_label": "帧"} if total else {}
+        db.update_task_status(task_id, "PROCESSING", progress, message, stage=stage, **units)
         send_event(
             {
                 "task_id": task_id,
@@ -38,13 +49,14 @@ def process_enhancement_task(task):
                 "progress": progress,
                 "message": message,
                 "stage": stage,
+                **units,
+                **extra,
                 "updated_at": datetime.now(timezone.utc).isoformat(),
             }
         )
 
     try:
-        db.update_task_status(task_id, "PROCESSING", 0, "正在初始化", stage="prepare")
-        _emit_status(0, "正在初始化", "prepare")
+        report(0, "正在初始化", "prepare")
         params = json.loads(task['task_params'])
         video_info = json.loads(task.get('video_info') or "{}")
         output_root = Path("/workspace/storage/output")
@@ -62,8 +74,8 @@ def process_enhancement_task(task):
         if not input_path.exists():
             raise FileNotFoundError(f"Input missing: {params['filename']}")
 
-        db.update_task_status(task_id, "PROCESSING", 5, "正在加载模型", stage="prepare")
-        _emit_status(5, "正在加载模型", "prepare")
+        is_video = params['input_type'] == 'Video'
+        report(1 if is_video else 5, "正在加载模型", "prepare")
         upsampler = build_model(
             params['model_name'], params['upscale'], params['tile'],
             params.get('tile_pad', 10), params.get('fp16', True),
@@ -71,9 +83,7 @@ def process_enhancement_task(task):
         )
         logger.info("Model loaded: %s", params.get("model_name"))
 
-        if params['input_type'] == 'Video':
-            video_params = dict(params)
-
+        if is_video:
             out_name = f"sr_{input_path.stem}.mp4"
 
             generate_previews(input_path, run_dir, upsampler, params['upscale'])
@@ -82,28 +92,12 @@ def process_enhancement_task(task):
             if run_dir.joinpath("preview_upscaled.jpg").exists():
                 set_preview_from_path(task_id, "upscaled", run_dir / "preview_upscaled.jpg", 1)
             logger.info("Preview generation completed.")
-            send_event(
-                {
-                    "task_id": task_id,
-                    "task_category": "enhance",
-                    "status": "PROCESSING",
-                    "progress": 5,
-                    "message": "Preview generation completed.",
-                    "stage": "prepare",
-                    "preview_frame": 1,
-                    "preview_reset": True,
-                    "updated_at": datetime.now(timezone.utc).isoformat(),
-                }
-            )
-            
+            report(1, "预览已就绪", "prepare", preview_frame=1, preview_reset=True)
+
             duration = get_video_duration(input_path)
-            total_frames = get_video_total_frames(input_path)
-            if total_frames <= 0:
-                total_frames = max(1, int(round(get_video_duration(input_path) * get_video_fps(input_path))))
-            db.upsert_task_progress(task_id, total_frames, 0)
-            if duration > config.SEGMENT_TIME_SECONDS:
-                db.update_task_status(task_id, "PROCESSING", 10, "正在分割视频", stage="prepare")
-                _emit_status(10, "正在分割视频", "prepare")
+            split = duration > config.SEGMENT_TIME_SECONDS
+            if split:
+                report(2, "正在分割视频", "prepare")
                 logger.info("Segmenting video: %.2fs per segment", config.SEGMENT_TIME_SECONDS)
                 segments_dir = run_dir / "segments"
                 segments_dir.mkdir(exist_ok=True)
@@ -119,62 +113,67 @@ def process_enhancement_task(task):
                 segs = sorted([p for p in segments_dir.glob("seg_*.mp4") if not p.stem.endswith("_sr")])
                 if not segs:
                     raise RuntimeError("Video split produced no segments.")
-                db.upsert_task_progress(task_id, total_frames, len(segs))
+            else:
+                segs = [input_path]
+
+            # 先探测所有段，抽帧后逐段用实测值替换。未处理的段不参与已完成帧偏移。
+            estimates = [_estimate_frames(path) for path in segs]
+            remaining = sum(estimates)
+            count = len(segs)
+            db.upsert_task_progress(task_id, remaining, count)
+            cumulative = 0
+            progress = 2
+            concat_entries = []
+            for index, (path, estimate) in enumerate(zip(segs, estimates), 1):
+                remaining -= estimate
+                start_frame = cumulative + 1
+                if split:
+                    start_sec = int((index - 1) * config.SEGMENT_TIME_SECONDS)
+                    end_sec = int(min(duration, index * config.SEGMENT_TIME_SECONDS))
+                    segment_key = f"seg_{start_sec}_{end_sec}"
+                    output_path = segments_dir / f"{path.stem}_sr.mp4"
+                    concat_entries.append(f"file 'segments/{output_path.name}'\n")
+                else:
+                    segment_key = f"full_1_{estimate}"
+                    output_path = results_dir / out_name
+
+                saved = db.get_segment_progress(task_id, segment_key)
+                if split and not saved:
+                    legacy_key = f"seg_{start_frame}_{cumulative + estimate}"
+                    saved = db.get_segment_progress(task_id, legacy_key)
+                    if saved:
+                        segment_key = legacy_key
+                last_done = (saved or {}).get("last_done_frame") or 0
+                saved_total = (saved or {}).get("total_frames") or estimate
+                if (last_done >= saved_total and output_path.is_file()
+                        and get_video_total_frames(output_path) == last_done):
+                    actual = last_done
+                    db.upsert_segment(task_id, segment_key, index, start_frame, cumulative + actual, actual)
+                    db.upsert_task_progress(task_id, cumulative + actual + remaining, count)
+                else:
+                    message = f"正在抽取分段 {index}/{count} 的帧" if split else "正在抽取视频帧"
+                    report(progress, message, "prepare", cumulative, cumulative + estimate + remaining,
+                           segment_index=index, segment_count=count)
+                    actual = process_video_with_model(
+                        path, output_path, upsampler, params, task_id,
+                        segment_key=segment_key,
+                        resume_from_frame=max(1, last_done - 2),
+                        preview_original_path=run_dir / "preview_original.jpg",
+                        preview_upscaled_path=run_dir / "preview_upscaled.jpg",
+                        segment_start_frame=start_frame,
+                        segment_index=index,
+                        segment_count=count,
+                        temp_root=run_dir if not split and params.get("_workflow_attempt") else None,
+                        future_frames=remaining,
+                        progress_floor=progress,
+                    )
+                cumulative += actual
+                progress = enhance_progress(cumulative, cumulative + remaining, progress)
+
+            if split:
                 concat_list = run_dir / "concat_list.txt"
-                
-                with open(concat_list, "w") as f:
-                    cumulative_frames = 0
-                    segment_scale = 80.0 / len(segs)
-                    for i, s_path in enumerate(segs):
-                        seg_frames = get_video_total_frames(s_path)
-                        if seg_frames <= 0:
-                            seg_frames = max(1, int(round(get_video_duration(s_path) * get_video_fps(s_path))))
-                        start_frame = cumulative_frames + 1
-                        end_frame = start_frame + seg_frames - 1
-                        start_sec = int(i * config.SEGMENT_TIME_SECONDS)
-                        end_sec = int(min(duration, (i + 1) * config.SEGMENT_TIME_SECONDS))
-                        segment_key = f"seg_{start_sec}_{end_sec}"
-                        legacy_segment_key = f"seg_{start_frame}_{end_frame}"
-                        segment_progress = db.get_segment_progress(task_id, segment_key)
-                        if not segment_progress and legacy_segment_key != segment_key:
-                            legacy_progress = db.get_segment_progress(task_id, legacy_segment_key)
-                            if legacy_progress:
-                                segment_key = legacy_segment_key
-                                segment_progress = legacy_progress
-                        db.upsert_segment(task_id, segment_key, i + 1, start_frame, end_frame, seg_frames)
-                        out_s_path = segments_dir / f"{s_path.stem}_sr.mp4"
-                        prog = 10 + int((i / len(segs)) * 80)
-                        db.update_task_status(task_id, "PROCESSING", prog, f"正在处理分段 {i+1}/{len(segs)}")
-                        
-                        from app.src.Media.segmenter import process_video_with_model
-                        p_base = 10 + int(i * segment_scale)
-                        p_scale = max(1, int(round(segment_scale)))
-                        if not segment_progress:
-                            segment_progress = db.get_segment_progress(task_id, segment_key)
-                        last_done = (segment_progress or {}).get("last_done_frame") or 0
-                        resume_frame = max(1, last_done - 2) if last_done else 1
-                        if not (out_s_path.exists() and last_done >= seg_frames and seg_frames > 0):
-                            process_video_with_model(
-                                s_path,
-                                out_s_path,
-                                upsampler,
-                                video_params,
-                                task_id,
-                                p_base,
-                                p_scale,
-                                segment_key=segment_key,
-                                resume_from_frame=resume_frame,
-                                preview_original_path=run_dir / "preview_original.jpg",
-                                preview_upscaled_path=run_dir / "preview_upscaled.jpg",
-                                segment_start_frame=start_frame,
-                                total_total_frames=total_frames,
-                                segment_index=i + 1,
-                                segment_count=len(segs),
-                            )
-                        f.write(f"file 'segments/{out_s_path.name}'\n")
-                        cumulative_frames += seg_frames
-                
-                db.update_task_status(task_id, "PROCESSING", 95, "正在合并分段", stage="merge")
+                concat_list.write_text("".join(concat_entries))
+                report(98, "正在合并分段", "merge", cumulative, cumulative)
                 output_codec = normalize_output_codec(params.get("output_codec"))
                 if not output_codec:
                     if config.TRANSCRIPTION_LITE:
@@ -208,36 +207,6 @@ def process_enhancement_task(task):
                     else:
                         run_ffmpeg(fallback_cmd)
                 shutil.rmtree(segments_dir, ignore_errors=True)
-            else:
-                db.update_task_status(task_id, "PROCESSING", 20, "正在增强视频", stage="enhance")
-                logger.info("Processing video in a single pass.")
-                from app.src.Media.segmenter import process_video_with_model
-                segment_key = f"full_1_{total_frames}"
-                db.upsert_task_progress(task_id, total_frames, 1)
-                db.upsert_segment(task_id, segment_key, 1, 1, total_frames, total_frames)
-                segment_progress = db.get_segment_progress(task_id, segment_key)
-                last_done = (segment_progress or {}).get("last_done_frame") or 0
-                resume_frame = max(1, last_done - 2) if last_done else 1
-                output_path = results_dir / out_name
-                if not (output_path.exists() and last_done >= total_frames and total_frames > 0):
-                    process_video_with_model(
-                        input_path,
-                        output_path,
-                        upsampler,
-                        video_params,
-                        task_id,
-                        20,
-                        80,
-                        segment_key=segment_key,
-                        resume_from_frame=resume_frame,
-                        preview_original_path=run_dir / "preview_original.jpg",
-                        preview_upscaled_path=run_dir / "preview_upscaled.jpg",
-                        segment_start_frame=1,
-                        total_total_frames=total_frames,
-                        segment_index=1,
-                        segment_count=1,
-                        temp_root=run_dir if params.get("_workflow_attempt") else None,
-                    )
 
         else:
             db.update_task_status(task_id, "PROCESSING", 50, "正在增强图片", stage="enhance")
@@ -251,8 +220,11 @@ def process_enhancement_task(task):
             set_preview_from_path(task_id, "original", run_dir / "preview_original.jpg", 1)
             set_preview_from_path(task_id, "upscaled", run_dir / "preview_upscaled.jpg", 1)
 
+        if not (results_dir / out_name).is_file() or not (results_dir / out_name).stat().st_size:
+            raise RuntimeError(f"Output missing: {out_name}")
+        units = {"unit_done": cumulative, "unit_total": cumulative, "unit_label": "帧"} if is_video else {}
         db.update_task_result(task_id, results_dir / out_name)
-        db.update_task_status(task_id, "COMPLETED", 100, f"处理完成：{out_name}")
+        db.update_task_status(task_id, "COMPLETED", 100, f"处理完成：{out_name}", stage="completed", **units)
         send_event(
             {
                 "task_id": task_id,
@@ -261,6 +233,7 @@ def process_enhancement_task(task):
                 "progress": 100,
                 "message": "增强任务已完成",
                 "stage": "completed",
+                **units,
                 "updated_at": datetime.now(timezone.utc).isoformat(),
             }
         )

@@ -83,6 +83,7 @@
 
 - `task_id`、`task_category`、`status`、`progress`（0–100）、`message`。
 - `task_params`、`video_info`、`task_progress`、`segment_progress`、`gpu_live`。
+- 视频增强的 `unit_done` 和 `unit_total` 表示全片已完成帧数与总帧数，未抽帧的分段暂用探测值。`segment_progress` 仅表示当前分段。推理进度最高为 95%，中间段编码时保持当前百分比，最终编码（`encode`）为 96%，分段合并（`merge`）为 98%，完成后为 100%。
 - `created_at`、`updated_at` 为带 UTC 时区的时间字符串。
 - `result_available`：仅 `COMPLETED` 且能找到结果文件时为 `true`。
 - `result_url`：结果可用时为相对下载路径，否则为 `null`。不要使用返回中的服务端文件路径下载文件。

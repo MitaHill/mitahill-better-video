@@ -10,6 +10,9 @@ from app.src.Config import settings as config
 def _event_priority(payload):
     if payload.get("status") in {"COMPLETED", "FAILED", "CANCELLED", "PAUSED", "SKIPPED"}:
         return 2
+    # 编码与合并事件也携带帧数，不能被当作积压的逐帧进度清理。
+    if payload.get("task_category") == "enhance" and payload.get("stage") in {"encode", "merge"}:
+        return 1
     if payload.get("status") == "PROCESSING" and "unit_done" in payload and not payload.get("preview_reset"):
         return 0
     return 1
