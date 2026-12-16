@@ -54,8 +54,33 @@ export const useWorkflowRuntime = () => {
     if (payload.children?.some((child) =>
       Date.parse(child.updated_at) < Date.parse(currentChildren.get(child.task_id)?.updated_at)
     )) return false;
-    // 批次广播包含完整子任务列表，重试时必须允许进度、单位数回到零。
-    batch.value = { ...batch.value, ...payload };
+    // 批次广播包含完整子任务列表，重试时状态会回到 PENDING/WAITING 允许清零；
+    // 同一轮 PROCESSING 内防止乱序事件或滞后轮询将进度与已完成单位数回退。
+    const children = payload.children?.map((child) => {
+      const prev = currentChildren.get(child.task_id);
+      if (!prev || prev.status !== "PROCESSING" || child.status !== "PROCESSING" ||
+          (child.retry_count ?? 0) !== (prev.retry_count ?? 0)) {
+        return child;
+      }
+      const prevStage = prev.stage ?? "";
+      const nextStage = child.stage ?? "";
+      const sameUnitScope = !prevStage || !nextStage || prevStage === nextStage ||
+        child.task_category === "enhance" || (child.unit_label && child.unit_label === prev.unit_label);
+      const nextProgress = Math.max(Number(prev.progress) || 0, Number(child.progress) || 0);
+      const nextUnitDone = sameUnitScope
+        ? Math.max(Number(prev.unit_done) || 0, Number(child.unit_done) || 0)
+        : (child.unit_done ?? 0);
+      if (nextProgress === (Number(child.progress) || 0) && nextUnitDone === (Number(child.unit_done) || 0)) {
+        return child;
+      }
+      return {
+        ...child,
+        progress: nextProgress,
+        unit_done: nextUnitDone,
+        unit_total: Math.max(Number(child.unit_total) || 0, nextUnitDone),
+      };
+    });
+    batch.value = { ...batch.value, ...payload, ...(children ? { children } : {}) };
     return true;
   };
 

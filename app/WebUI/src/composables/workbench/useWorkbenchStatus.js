@@ -340,32 +340,43 @@ export const useWorkbenchStatus = ({ parseJsonSafe, openChain }) => {
       return;
     }
 
+    const incomingAtMs = parseUpdatedAtMs(payload.updated_at);
+    if (payload.status === "PROCESSING" && status.value?.status === "PROCESSING" &&
+        incomingAtMs && live.updatedAtMs && incomingAtMs < live.updatedAtMs) {
+      return;
+    }
+
     const category = String(payload.task_category || status.value?.task_params?.task_category || "").trim().toLowerCase();
     const nextGpu = toNullableNumber(payload.gpu_util);
     if (nextGpu !== null) {
       live.gpu = nextGpu;
     }
-    live.stage = String(payload.stage || "").trim().toLowerCase() || live.stage;
-    live.updatedAtMs = parseUpdatedAtMs(payload.updated_at) || Date.now();
+    const nextStage = String(payload.stage || "").trim().toLowerCase() || live.stage;
+    const sameEnhanceRun = category === "enhance" && payload.status === "PROCESSING" && status.value?.status === "PROCESSING";
+    live.stage = nextStage;
+    live.updatedAtMs = incomingAtMs || Date.now();
     live.itemIndex = toNumber(payload.item_index ?? payload.segment_index, live.itemIndex);
     live.itemCount = toNumber(payload.item_count ?? payload.segment_count, live.itemCount);
     live.itemLabel =
       String(payload.item_label || "").trim() ||
       live.itemLabel ||
       (live.itemCount ? (category === "enhance" ? "分段" : "文件") : "");
-    live.unitDone = toNumber(payload.unit_done ?? payload.segment_frame, live.unitDone);
+    const rawUnitDone = toNumber(payload.unit_done ?? payload.segment_frame, live.unitDone);
+    live.unitDone = sameEnhanceRun ? Math.max(live.unitDone, rawUnitDone) : rawUnitDone;
     live.unitTotal = toNumber(payload.unit_total ?? payload.segment_total, live.unitTotal);
     live.unitLabel = String(payload.unit_label || "").trim() || live.unitLabel || (live.unitTotal ? "帧" : "");
     live.segmentIndex = toNumber(payload.segment_index, live.segmentIndex);
     live.segmentCount = toNumber(payload.segment_count, live.segmentCount);
-    live.totalFrame = toNumber(payload.total_frame, live.totalFrame);
+    const rawTotalFrame = toNumber(payload.total_frame, live.totalFrame);
+    live.totalFrame = sameEnhanceRun ? Math.max(live.totalFrame, rawTotalFrame) : rawTotalFrame;
     live.totalFrames = toNumber(payload.total_total, live.totalFrames || 0);
     live.segmentFrame = toNumber(payload.segment_frame, live.segmentFrame);
     live.segmentTotal = toNumber(payload.segment_total, live.segmentTotal);
 
     if (status.value) {
       if (payload.progress !== undefined && payload.progress !== null) {
-        status.value.progress = toNumber(payload.progress, status.value.progress);
+        const nextProgress = toNumber(payload.progress, status.value.progress);
+        status.value.progress = sameEnhanceRun ? Math.max(toNumber(status.value.progress, 0), nextProgress) : nextProgress;
       }
       if (payload.status) {
         status.value.status = String(payload.status || "").trim().toUpperCase();

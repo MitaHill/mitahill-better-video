@@ -90,12 +90,19 @@ def get_batch_status(batch_id, *, event=None, include_canvas=False, output_root=
     files = _result_paths(children, output_root)
     progress_values = []
     child_payload = []
+    batch_updated_at = _normalize_utc_timestamp(batch.get("updated_at"))
     for item in children:
         status = item["status"] or "PENDING"
         detail = {key: item[key] for key in ("stage", "unit_done", "unit_total", "unit_label", "progress")}
-        # 逐帧事件可能早于 Worker 的下一次定时落库，仅覆盖本次广播的对应节点。
+        child_updated_at = _normalize_utc_timestamp(item["updated_at"])
+        # 逐帧事件可能早于 Worker 的下一次定时落库，仅覆盖本次广播的对应节点，并同步事件时间戳以拦截旧轮询回写。
         if event and event.get("task_id") == item["task_id"] and event.get("status") == status:
             detail.update({key: event[key] for key in detail if key in event})
+            event_updated_at = _normalize_utc_timestamp(event.get("updated_at"))
+            if event_updated_at and (not child_updated_at or event_updated_at > child_updated_at):
+                child_updated_at = event_updated_at
+                if not batch_updated_at or event_updated_at > batch_updated_at:
+                    batch_updated_at = event_updated_at
         progress = int(detail["progress"] or 0)
         progress_values.append(max(0, min(100, progress)))
         child_payload.append({
@@ -107,7 +114,7 @@ def get_batch_status(batch_id, *, event=None, include_canvas=False, output_root=
             "unit_label": detail["unit_label"] or "", "result_available": item["task_id"] in files,
             "retry_count": item["retry_count"] or 0, "max_retries": item["max_retries"] or 0,
             "condition_result": json.loads(item["condition_info"] or "{}").get("condition_result"),
-            "updated_at": _normalize_utc_timestamp(item["updated_at"]),
+            "updated_at": child_updated_at,
         })
 
     status = db.summarize_batch_status(child_payload)
@@ -129,7 +136,7 @@ def get_batch_status(batch_id, *, event=None, include_canvas=False, output_root=
         "progress": progress,
         "message": message,
         "created_at": _normalize_utc_timestamp(batch.get("created_at")),
-        "updated_at": _normalize_utc_timestamp(batch.get("updated_at")),
+        "updated_at": batch_updated_at,
         "children": child_payload,
     }
     if batch["batch_category"] == "chain":

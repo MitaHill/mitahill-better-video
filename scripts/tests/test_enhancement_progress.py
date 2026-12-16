@@ -3,6 +3,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from app.src.Api.services import batch_tasks
 from app.src.Database import core as db
 from app.src.Media import segmenter
 from app.src.Notifications.events import _event_priority
@@ -153,3 +154,30 @@ class EnhancementProgressTests(unittest.TestCase):
         self.assertEqual(db.get_task("1234")["status"], "FAILED")
         self.assertEqual(self.events[-1]["stage"], "failed")
         self.assertTrue(all(e.get("progress", 0) < 100 for e in self.events))
+
+    def test_batch_event_overlay_advances_timestamps_above_stale_db_poll(self):
+        batch_id = db.create_batch("chain")
+        db.add_batch_item(batch_id, "1234", "enhance", "1.enhance", node_id="sr_1")
+        db.update_task_status(
+            "1234", "PROCESSING", 2, "正在增强视频",
+            stage="enhance", unit_done=99, unit_total=38478, unit_label="帧",
+        )
+        polled = batch_tasks.get_batch_status(batch_id, output_root=self.root)
+        self.assertEqual(polled["children"][0]["unit_done"], 99)
+
+        live_event = {
+            "task_id": "1234",
+            "status": "PROCESSING",
+            "stage": "enhance",
+            "progress": 2,
+            "unit_done": 125,
+            "unit_total": 38478,
+            "unit_label": "帧",
+            "updated_at": "2099-01-01T00:00:05+00:00",
+        }
+        broadcast = batch_tasks.get_batch_status(batch_id, event=live_event, output_root=self.root)
+        self.assertEqual(broadcast["children"][0]["unit_done"], 125)
+        self.assertEqual(broadcast["children"][0]["updated_at"], "2099-01-01T00:00:05+00:00")
+        self.assertEqual(broadcast["updated_at"], "2099-01-01T00:00:05+00:00")
+        self.assertGreater(broadcast["children"][0]["updated_at"], polled["children"][0]["updated_at"])
+        self.assertGreater(broadcast["updated_at"], polled["updated_at"])
