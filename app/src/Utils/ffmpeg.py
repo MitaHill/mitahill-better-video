@@ -2,11 +2,59 @@ import subprocess
 import json
 import logging
 import os
+import re
 from datetime import datetime
 from pathlib import Path
 from uuid import uuid4
 
 logger = logging.getLogger("FFMPEG")
+
+_DTS_ERROR_RE = re.compile(
+    r"non monotonically increasing dts to muxer in stream\s+(\d+)\s*:\s*([0-9]+\s*>=\s*[0-9]+)",
+    re.IGNORECASE,
+)
+_STREAM_KIND_RE = re.compile(r"Stream\s+#\d+:(\d+)(?:\([^)]*\))?:\s*(Video|Audio|Subtitle)\b", re.IGNORECASE)
+_STREAM_KIND_LABELS = {"video": "视频流", "audio": "音频流", "subtitle": "字幕流"}
+_NOISE_LINE_RE = re.compile(
+    r"^(?:ffmpeg version|built with|configuration:|lib\w+\s+\d+|Input #|Output #|"
+    r"Metadata:|Duration:|Stream #|Press \[q\]|frame=\s*\d+|video:\d+|size=|Stream mapping:)",
+    re.IGNORECASE,
+)
+
+
+def format_ffmpeg_error(stderr):
+    """将 FFmpeg 原始 stderr 转为面向用户的简明中文说明（不改变失败行为）。"""
+    text = (stderr or "").strip()
+    if not text:
+        return "媒体处理失败（FFmpeg 异常退出，未返回错误详情）。"
+
+    dts_match = _DTS_ERROR_RE.search(text)
+    if dts_match:
+        stream_idx, dts_detail = dts_match.group(1), dts_match.group(2)
+        stream_kinds = {m.group(1): m.group(2).lower() for m in _STREAM_KIND_RE.finditer(text)}
+        kind_label = _STREAM_KIND_LABELS.get(stream_kinds.get(stream_idx, ""))
+        stream_desc = f"{kind_label}（流 #{stream_idx}）" if kind_label else f"流 #{stream_idx}"
+        return (
+            f"源媒体时间戳异常：{stream_desc}存在非单调递增的 DTS（{dts_detail}），"
+            "无法直接无损分段封装。请先修复源视频时间戳或重新封装后再重试。"
+        )
+
+    lower = text.lower()
+    if "invalid data found when processing input" in lower or "moov atom not found" in lower:
+        return "源媒体文件损坏或封装不完整，FFmpeg 无法解析有效音视频数据。"
+    if "no space left on device" in lower:
+        return "磁盘空间不足，无法写入媒体输出文件，请清理存储空间后重试。"
+    if "permission denied" in lower:
+        return "无权读取或写入媒体文件，请检查文件权限设置。"
+    if "unknown encoder" in lower or "unsupported codec" in lower:
+        return "当前环境不支持所需的音视频编码器，请检查编码参数或硬件加速支持。"
+
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    meaningful = [line for line in lines if not _NOISE_LINE_RE.match(line)]
+    summary = "；".join((meaningful or lines)[-2:])
+    if len(summary) > 220:
+        summary = summary[:217] + "..."
+    return f"媒体处理失败：{summary}"
 
 
 class FFmpegError(RuntimeError):
@@ -14,8 +62,7 @@ class FFmpegError(RuntimeError):
         self.returncode = returncode
         self.stderr = stderr
         self.log_path = log_path
-        tail = "\n".join((stderr or "").strip().splitlines()[-20:])
-        super().__init__(f"ffmpeg failed: {tail}")
+        super().__init__(format_ffmpeg_error(stderr))
 
 
 def _write_ffmpeg_stderr(stderr_text):

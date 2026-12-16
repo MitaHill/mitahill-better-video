@@ -102,6 +102,32 @@ class FfmpegEncoderCacheTests(unittest.TestCase):
         with patch.object(ffmpeg.subprocess, "run", side_effect=self._fake_run(0)):
             self.assertIn("h264", ffmpeg.get_available_output_codecs())
 
+    def test_format_ffmpeg_error_non_monotonic_dts(self):
+        stderr = (
+            "  Stream #0:0(und): Video: h264, yuv420p, 640x480\n"
+            "  Stream #0:1(und): Audio: aac (LC), 44100 Hz, stereo\n"
+            "[mp4 @ 0x557600d3f0] Application provided invalid, non monotonically increasing dts to muxer in stream 1: 2048 >= 576\n"
+            "[out#0/segment @ 0x557600bcc0] Task finished with error code: -22 (Invalid argument)\n"
+        )
+        msg = str(ffmpeg.FFmpegError(234, stderr, "/tmp/test.log"))
+        self.assertIn("源媒体时间戳异常", msg)
+        self.assertIn("音频流（流 #1）", msg)
+        self.assertIn("2048 >= 576", msg)
+        self.assertNotIn("0x557600d3f0", msg)
+
+    def test_format_ffmpeg_error_generic_strips_noise(self):
+        stderr = (
+            "ffmpeg version 7.1.4\n"
+            "Input #0, mov,mp4, from 'in.mp4':\n"
+            "  Stream #0:0: Video: h264\n"
+            "Press [q] to stop, [?] for help\n"
+            "Error opening output file /bad/out.mp4: Read-only file system\n"
+        )
+        msg = ffmpeg.format_ffmpeg_error(stderr)
+        self.assertIn("Read-only file system", msg)
+        self.assertNotIn("Press [q]", msg)
+        self.assertNotIn("ffmpeg version", msg)
+
 
 if __name__ == "__main__":
     unittest.main()

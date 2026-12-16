@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 
 from app.src.Database import core as db
 from app.src.Notifications.events import send_event
+from app.src.Utils.ffmpeg import format_ffmpeg_error
 from app.src.Utils.ffmpeg import get_gpu_utilization
 
 from .common import parse_ffmpeg_time
@@ -108,5 +109,4 @@ def run_ffmpeg_with_progress(
             last_progress = progress
     returncode = proc.wait()
     if returncode != 0:
-        tail = "\n".join(stderr_lines[-20:])
-        raise RuntimeError(f"ffmpeg failed: {tail}")
+        raise RuntimeError(format_ffmpeg_error("\n".join(stderr_lines[-30:])))
