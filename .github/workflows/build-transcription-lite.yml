@@ -46,6 +46,19 @@ jobs:
           npm test --prefix app/WebUI
 
           image="$IMAGE_REPO:sha-$GITHUB_SHA"
+          docker run --rm "$image" sh -eu -c '
+            for elf in /usr/local/bin/whisper-cli /usr/local/lib/*.so*; do
+              [ -f "$elf" ] && [ ! -L "$elf" ] || continue
+              deps=$(ldd "$elf" 2>&1)
+              if printf "%s\n" "$deps" | grep -Fq "not found"; then
+                printf "Missing shared library for %s:\n%s\n" "$elf" "$deps" >&2
+                exit 1
+              fi
+            done
+            /usr/local/bin/whisper-cli --help >/dev/null
+            ffmpeg -version >/dev/null
+            ffprobe -version >/dev/null
+          '
           tests_mount="$PWD/scripts/tests:/workspace/tests:ro"
           docker run --rm -e PYTHONPYCACHEPREFIX=/tmp/bettervideo-pycache "$image" python -m compileall -q app/src
           docker run --rm -v "$tests_mount" "$image" python -m unittest -v \

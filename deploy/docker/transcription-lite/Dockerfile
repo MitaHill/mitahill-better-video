@@ -82,7 +82,7 @@ ENV BETTERVIDEO_TRANSCRIPTION_LITE=1 \
 ARG JELLYFIN_FFMPEG_DEB=jellyfin-ffmpeg7_7.1.4-3-trixie_arm64.deb
 WORKDIR /workspace
 RUN apt-get update && \
-    apt-get install -y --no-install-recommends aria2 ca-certificates curl && \
+    apt-get install -y --no-install-recommends aria2 ca-certificates curl libgomp1 && \
     curl -fsSL -o /tmp/jellyfin-ffmpeg7.deb \
       "https://repo.jellyfin.org/files/ffmpeg/debian/latest-7.x/arm64/${JELLYFIN_FFMPEG_DEB}" && \
     DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends /tmp/jellyfin-ffmpeg7.deb && \
