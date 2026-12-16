@@ -7,6 +7,7 @@ from pathlib import Path
 
 from app.src.Database import core as db
 from app.src.Notifications.events import send_event
+from app.src.Utils.media_items import task_run_directory
 
 from .io_ops import (
     extract_transcribe_audio,
@@ -321,7 +322,7 @@ def process_transcription_task(task):
 
     # 不把字幕和译文当作检查点使用
     # 重启后从语音识别开始，避免混用两次 AI 推理结果
-    run_dir = Path("/workspace/storage/output") / f"run_{task_id}"
+    run_dir = task_run_directory(Path("/workspace/storage/output"), task_id, raw_params)
     run_dir.mkdir(parents=True, exist_ok=True)
 
     media_files = raw_params.get("media_files") or []

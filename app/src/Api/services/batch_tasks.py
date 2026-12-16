@@ -11,6 +11,7 @@ from app.src.Utils.media_items import CONTROL_CATEGORIES
 
 from ..constants import OUTPUT_ROOT
 from .enhance_tasks import find_result_file
+from .workflow_retry import plan_retry
 
 
 def create_batch(batch_category):
@@ -33,16 +34,20 @@ def _normalize_utc_timestamp(value):
     return f"{normalized}+00:00"
 
 
-def _read_batch(batch_id):
+def _read_batch(batch_id, *, include_actions=False):
     # 同一读事务取得运行标识、连线和节点，不把已复用编号的两次运行拼在一起。
     with closing(db.get_connection()) as conn, conn:
         conn.row_factory = sqlite3.Row
         conn.execute("BEGIN")
         batch = conn.execute("SELECT * FROM task_batches WHERE batch_id=?", (batch_id,)).fetchone()
         if not batch:
-            return None, None, []
+            return None, None, [], None
         snapshot = conn.execute("SELECT * FROM workflow_snapshots WHERE batch_id=?", (batch_id,)).fetchone()
-        return dict(batch), snapshot, db.list_batch_items(batch_id, connection=conn)
+        items = db.list_batch_items(batch_id, connection=conn)
+        actions = None
+        if include_actions and batch["batch_category"] == "chain":
+            actions, *_ = plan_retry(conn, batch_id, items)
+        return dict(batch), snapshot, items, actions
 
 
 def _result_paths(items, output_root):
@@ -68,7 +73,7 @@ def _outputs(graph, items, files):
 
 
 def get_output_files(batch_id, node_id, output_root):
-    _, snapshot, items = _read_batch(batch_id)
+    _, snapshot, items, _ = _read_batch(batch_id)
     if not snapshot:
         return None
     files = _result_paths(items, output_root)
@@ -79,7 +84,7 @@ def get_output_files(batch_id, node_id, output_root):
 
 
 def get_batch_status(batch_id, *, event=None, include_canvas=False, output_root=OUTPUT_ROOT):
-    batch, snapshot, children = _read_batch(batch_id)
+    batch, snapshot, children, actions = _read_batch(batch_id, include_actions=True)
     if not batch or (include_canvas and batch["batch_category"] != "chain"):
         return None
     files = _result_paths(children, output_root)
@@ -130,6 +135,7 @@ def get_batch_status(batch_id, *, event=None, include_canvas=False, output_root=
     if batch["batch_category"] == "chain":
         graph = json.loads(snapshot["submitted_graph_json"]) if snapshot else None
         result["run_id"] = snapshot["run_id"] if snapshot else None
+        result["run_actions"] = actions
         result["legacy"] = snapshot is None
         outputs = _outputs(graph, children, files) if graph else {}
         result["output_nodes"] = [

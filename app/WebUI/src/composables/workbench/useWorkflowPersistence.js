@@ -1,11 +1,12 @@
-import { ref } from "vue";
+import { computed, ref } from "vue";
 import { parseJsonSafe } from "./utils.js";
+import { selectRunAction } from "./useWorkflowRuntime.js";
 
 const draftUrl = "/api/workflow-drafts/current";
 
-const request = async (url, body) => {
+const request = async (url, body, method = "PUT") => {
   const response = await fetch(url, body && {
-    method: "PUT",
+    method,
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
@@ -40,26 +41,36 @@ export const useWorkflowPersistence = ({ graph, runtime, openChain }) => {
   const ready = ref(false);
   const syncError = ref("");
   const legacy = ref(false);
+  const retrying = ref(false);
+  const retryError = ref("");
   let current = null;
   let generation = 0;
   let pending = null;
   let timer;
+  let pollTimer;
+  let polling = false;
   let draftRevision;
+
+  const bound = computed(() => Boolean(ready.value && current?.id && runtime.activeChainId.value &&
+    !graph.inputFile.value && splitSnapshot(graph.snapshot()).definition === current.definition));
+  const runAction = computed(() => selectRunAction(bound.value ? runtime.runActions.value : null));
 
   const save = async (session, snapshot) => {
     const { layout, definition } = splitSnapshot(snapshot);
     const serialized = JSON.stringify(snapshot);
-    if (session.saved === serialized || session.conflict || session.legacy) return;
-    if (session.id && definition !== session.definition) {
+    if (session.legacy) return;
+    if (session.id && (definition !== session.definition || graph.inputFile.value)) {
       session.source = session.id;
       session.id = "";
       session.saved = null;
+      session.conflict = false;
       if (ready.value) {
         runtime.bind(null);
         graph.graphNotice.value = "已从历史工作流创建新草稿，原记录保持不变。";
         openChain("");
       }
     }
+    if (session.saved === serialized || session.conflict) return;
     try {
       if (session.id) {
         const result = await request(`/api/chains/${session.id}/layout`, {
@@ -94,6 +105,7 @@ export const useWorkflowPersistence = ({ graph, runtime, openChain }) => {
     if (ready.value && current?.id === id) return;
     const token = ++generation;
     ready.value = false;
+    retryError.value = "";
     runtime.bind(null);
     if (pending) await pending;
     if (token !== generation) return;
@@ -141,11 +153,52 @@ export const useWorkflowPersistence = ({ graph, runtime, openChain }) => {
     }
   };
 
-  const start = () => { timer = setInterval(flush, 1000); };
+  const refreshRun = async (id) => {
+    if (polling) return;
+    polling = true;
+    try {
+      const payload = await request(`/api/batches/${id}`);
+      runtime.onFrame(payload);
+    } catch {
+      // Socket.IO 仍可更新状态，下一轮轮询会重新查询。
+    } finally {
+      polling = false;
+    }
+  };
+
+  const retryRun = async (mode) => {
+    if (retrying.value || !bound.value || runtime.isActive.value || !runtime.runActions.value?.[mode]?.available) return;
+    const id = runtime.activeChainId.value;
+    const runId = runtime.activeRunId.value;
+    const token = generation;
+    retrying.value = true;
+    retryError.value = "";
+    try {
+      const payload = await request(`/api/chains/${id}/retry`, {
+        mode, ...(runId ? { run_id: runId } : {}),
+      }, "POST");
+      if (token === generation) runtime.onFrame(payload);
+    } catch (error) {
+      if (token === generation && runtime.activeChainId.value === id) {
+        retryError.value = error.message;
+        if (error.conflict) await refreshRun(id);
+      }
+    } finally {
+      retrying.value = false;
+    }
+  };
+
+  const start = () => {
+    timer = setInterval(flush, 1000);
+    pollTimer = setInterval(() => {
+      if (runtime.activeChainId.value && runtime.isActive.value) refreshRun(runtime.activeChainId.value);
+    }, 3000);
+  };
   const stop = () => {
     clearInterval(timer);
+    clearInterval(pollTimer);
     generation++;
     runtime.bind(null);
   };
-  return { ready, syncError, legacy, load, flush, start, stop };
+  return { ready, syncError, legacy, bound, runAction, retryRun, retrying, retryError, load, flush, start, stop };
 };

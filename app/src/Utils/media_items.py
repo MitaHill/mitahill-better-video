@@ -12,6 +12,12 @@ IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tiff"}
 CONTROL_CATEGORIES = {"condition", "gate"}
 
 
+def task_run_directory(output_root, task_id, params):
+    directory = output_root / f"run_{task_id}"
+    attempt = str(params.get("_workflow_attempt") or "")
+    return directory / f"attempt_{attempt}" if attempt.isascii() and attempt.isdecimal() else directory
+
+
 def get_single_input_path(params, video_info=None):
     """取链任务的单个输入路径，兼容各媒体管线的参数结构。"""
     if params.get("upload_path"):

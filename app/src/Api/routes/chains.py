@@ -10,6 +10,7 @@ from ..constants import OUTPUT_ROOT, UPLOAD_ROOT
 from ..services.batch_tasks import get_batch_status, get_output_files
 from ..services.chain_tasks import create_dag_chain, create_linear_chain
 from ..services.real_ip import resolve_request_client_ip
+from ..services.workflow_retry import RETRY_MODES, reset_workflow
 
 bp = Blueprint("api_chains", __name__)
 
@@ -61,6 +62,30 @@ def canvas(chain_id):
     result = get_batch_status(chain_id, include_canvas=True, output_root=OUTPUT_ROOT)
     if not result:
         return jsonify(error="未找到该工作流"), 404
+    return jsonify(result)
+
+
+@bp.post("/api/chains/<chain_id>/retry")
+def retry_chain(chain_id):
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict) or body.get("mode") not in RETRY_MODES:
+        return jsonify(error="重试模式必须为 retry_failed 或 rerun。"), 400
+    if "run_id" in body and (not isinstance(body["run_id"], str) or not body["run_id"]):
+        return jsonify(error="运行标识必须为非空字符串。"), 400
+    try:
+        if not reset_workflow(chain_id, body["mode"], body.get("run_id")):
+            return jsonify(error="未找到该工作流。"), 404
+    except workflows.WorkflowConflict as exc:
+        return jsonify(error=str(exc)), 409
+
+    result = get_batch_status(chain_id, output_root=OUTPUT_ROOT)
+    if not result:
+        return jsonify(error="工作流已被删除。"), 404
+    if body.get("run_id") and result.get("run_id") != body["run_id"]:
+        return jsonify(error="工作流运行标识已变化，请刷新页面。"), 409
+    socketio = current_app.extensions.get("socketio")
+    if socketio is not None:
+        socketio.emit("frame", result, to=chain_id)
     return jsonify(result)
 
 

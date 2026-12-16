@@ -1,5 +1,14 @@
 import { computed, shallowRef } from "vue";
 
+const activeStatuses = new Set(["PENDING", "PROCESSING", "PAUSED"]);
+
+export const selectRunAction = (actions) => {
+  if (actions?.retry_failed?.available) return "retry_failed";
+  if (actions?.rerun?.available) return "rerun";
+  if (actions?.rerun?.reason_code === "missing_input") return "select_file";
+  return "run";
+};
+
 export const mapNodeRuntime = (payload) => {
   const taskNodes = new Map(Object.entries(payload?.node_task_map ?? {}).map(([node, task]) => [String(task), node]));
   const nodes = Object.create(null);
@@ -29,6 +38,8 @@ export const useWorkflowRuntime = () => {
   const batch = shallowRef(null);
   const activeChainId = computed(() => String(batch.value?.batch_id ?? ""));
   const activeRunId = computed(() => batch.value?.run_id ?? null);
+  const runActions = computed(() => batch.value?.run_actions);
+  const isActive = computed(() => batch.value?.children?.some((child) => activeStatuses.has(child.status)));
   const nodeRuntime = computed(() => mapNodeRuntime(batch.value));
   const outputs = computed(() => Object.fromEntries(
     (batch.value?.output_nodes ?? []).map((item) => [item.node_id, item])
@@ -38,10 +49,15 @@ export const useWorkflowRuntime = () => {
   const onFrame = (payload) => {
     if (!activeChainId.value || String(payload?.batch_id ?? payload?.task_id) !== activeChainId.value ||
         (payload.run_id ?? null) !== activeRunId.value) return false;
+    if (Date.parse(payload.updated_at) < Date.parse(batch.value.updated_at)) return false;
+    const currentChildren = new Map((batch.value.children ?? []).map((child) => [child.task_id, child]));
+    if (payload.children?.some((child) =>
+      Date.parse(child.updated_at) < Date.parse(currentChildren.get(child.task_id)?.updated_at)
+    )) return false;
     // 批次广播包含完整子任务列表，重试时必须允许进度、单位数回到零。
     batch.value = { ...batch.value, ...payload };
     return true;
   };
 
-  return { activeChainId, activeRunId, batch, nodeRuntime, outputs, bind, onFrame };
+  return { activeChainId, activeRunId, batch, nodeRuntime, outputs, runActions, isActive, bind, onFrame };
 };

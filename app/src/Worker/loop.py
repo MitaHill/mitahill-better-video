@@ -106,9 +106,11 @@ def _terminate_process(process, task_id: str, reason: str):
 
 def _mark_task_failed(task_id: str, message: str):
     task = db.get_task(task_id) or {}
-    if str(task.get("status") or "").upper() in {"COMPLETED", "FAILED", "SKIPPED", "PAUSED"}:
+    if task.get("status") != "PROCESSING":
         return
-    db.update_task_status(task_id, "FAILED", progress=task.get("progress") or 0, message=message)
+    if not db.update_task_status(task_id, "FAILED", progress=task.get("progress") or 0,
+                                 message=message, expected_status="PROCESSING"):
+        return
     send_event(
         {
             "task_id": task_id,
@@ -153,7 +155,7 @@ def _run_task_process(task_id: str):
             if returncode is not None:
                 _mark_process_exit(task_id, returncode)
                 return
-            if status == "FAILED":
+            if status in {"FAILED", "PENDING"}:
                 _terminate_process(_active_process, task_id, "task status is FAILED")
                 skip_cleanup = True
                 return

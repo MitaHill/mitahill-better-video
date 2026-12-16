@@ -51,80 +51,96 @@
       </template>
     </VueFlow>
 
-    <div v-if="workflow.legacy.value" class="wf-island wf-actions">
-      <button class="wf-tool-btn" type="button" @click="workflow.openChain('')">返回草稿</button>
-    </div>
-    <div v-else class="wf-island wf-actions">
-      <div class="wf-menu-wrap">
-        <button
-          type="button"
-          class="wf-tool-btn"
-          :aria-expanded="menuOpen === 'nodes'"
-          @click="toggleMenu('nodes')"
-        >
-          + 节点 ▾
-        </button>
-        <div v-if="menuOpen === 'nodes'" class="wf-menu-popover">
+    <div class="wf-island wf-actions">
+      <button v-if="workflow.legacy.value" class="wf-tool-btn" type="button" @click="workflow.openChain('')">返回草稿</button>
+      <template v-else>
+        <div class="wf-menu-wrap">
           <button
-            v-for="item in nodeOptions"
-            :key="item.kind"
             type="button"
-            class="wf-menu-item"
-            @click="addNode(item.kind)"
+            class="wf-tool-btn"
+            :aria-expanded="menuOpen === 'nodes'"
+            @click="toggleMenu('nodes')"
           >
-            {{ item.label }}
+            + 节点 ▾
           </button>
+          <div v-if="menuOpen === 'nodes'" class="wf-menu-popover">
+            <button
+              v-for="item in nodeOptions"
+              :key="item.kind"
+              type="button"
+              class="wf-menu-item"
+              @click="addNode(item.kind)"
+            >
+              {{ item.label }}
+            </button>
+          </div>
+        </div>
+
+        <div class="wf-menu-wrap">
+          <button
+            type="button"
+            class="wf-tool-btn"
+            :aria-expanded="menuOpen === 'more'"
+            @click="toggleMenu('more')"
+          >
+            更多 ▾
+          </button>
+          <div v-if="menuOpen === 'more'" class="wf-menu-popover wf-more">
+            <div class="wf-menu-section-title">预设模板</div>
+            <button
+              v-for="tpl in WORKFLOW_TEMPLATES"
+              :key="tpl.id"
+              type="button"
+              class="wf-menu-item"
+              :class="{ 'is-active': workflow.activeTemplate.value === tpl.id }"
+              @click="selectTemplate(tpl.id)"
+            >
+              <span>{{ tpl.label }}</span>
+              <span v-if="workflow.activeTemplate.value === tpl.id" class="wf-menu-check">✓</span>
+            </button>
+
+            <div class="wf-menu-divider"></div>
+            <div class="wf-menu-section-title">画布操作</div>
+            <button type="button" class="wf-menu-item" @click="runAutoLayout">自动排版</button>
+            <button type="button" class="wf-menu-item" @click="onExportClick">导出工作流文件</button>
+            <button type="button" class="wf-menu-item" @click="openImportPicker">导入工作流文件</button>
+          </div>
+        </div>
+
+        <input ref="importInput" class="file-input-hidden" type="file" accept=".json,application/json" @change="onImportFileChange" />
+      </template>
+      <input ref="retryFileInput" class="file-input-hidden" type="file" aria-label="重新选择工作流文件"
+        @change="onRetryFileChange" />
+      <div v-if="!workflow.legacy.value || runAction === 'retry_failed' || runAction === 'rerun'"
+        class="wf-menu-wrap wf-run-group" :class="{ 'is-split': canPickRerun }">
+        <button type="button" class="wf-run-btn wf-run-main" :disabled="runDisabled"
+          :title="runHint" @click="runWorkflow">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+            <path d="M3.5 2.7a1 1 0 0 1 1.52-.85l8.7 5.3a1 1 0 0 1 0 1.7l-8.7 5.3a1 1 0 0 1-1.52-.85z" />
+          </svg>
+          {{ loadingSubmit || workflow.retrying.value ? "提交中..." : runLabel }}
+        </button>
+        <button v-if="canPickRerun" type="button" class="wf-run-btn wf-run-toggle" :disabled="runDisabled"
+          aria-label="更多运行方式" :aria-expanded="menuOpen === 'run'" @click="toggleMenu('run')">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="m4 6 4 4 4-4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+        </button>
+        <div v-if="canPickRerun && menuOpen === 'run'" class="wf-menu-popover wf-run-menu">
+          <button type="button" class="wf-menu-item" :disabled="runDisabled" @click="runWorkflow('rerun')">从头重跑</button>
         </div>
       </div>
-
-      <div class="wf-menu-wrap">
-        <button
-          type="button"
-          class="wf-tool-btn"
-          :aria-expanded="menuOpen === 'more'"
-          @click="toggleMenu('more')"
-        >
-          更多 ▾
-        </button>
-        <div v-if="menuOpen === 'more'" class="wf-menu-popover wf-more">
-          <div class="wf-menu-section-title">预设模板</div>
-          <button
-            v-for="tpl in WORKFLOW_TEMPLATES"
-            :key="tpl.id"
-            type="button"
-            class="wf-menu-item"
-            :class="{ 'is-active': workflow.activeTemplate.value === tpl.id }"
-            @click="selectTemplate(tpl.id)"
-          >
-            <span>{{ tpl.label }}</span>
-            <span v-if="workflow.activeTemplate.value === tpl.id" class="wf-menu-check">✓</span>
-          </button>
-
-          <div class="wf-menu-divider"></div>
-          <div class="wf-menu-section-title">画布操作</div>
-          <button type="button" class="wf-menu-item" @click="runAutoLayout">自动排版</button>
-          <button type="button" class="wf-menu-item" @click="onExportClick">导出工作流文件</button>
-          <button type="button" class="wf-menu-item" @click="openImportPicker">导入工作流文件</button>
-        </div>
-      </div>
-
-      <input ref="importInput" class="file-input-hidden" type="file" accept=".json,application/json" @change="onImportFileChange" />
-      <button type="button" class="wf-run-btn" :disabled="loadingSubmit" @click="runWorkflow">
-        <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-          <path d="M3.5 2.7a1 1 0 0 1 1.52-.85l8.7 5.3a1 1 0 0 1 0 1.7l-8.7 5.3a1 1 0 0 1-1.52-.85z" />
-        </svg>
-        {{ loadingSubmit ? "提交中..." : "运行工作流" }}
-      </button>
     </div>
 
     <div
-      v-if="submitError || workflow.syncError.value || workflow.statusError.value || workflow.graphNotice.value || submitWarnings || workflow.selectedEdge.value"
+      v-if="submitError || retryFeedback || workflow.syncError.value || workflow.statusError.value || workflow.graphNotice.value || submitWarnings || workflow.selectedEdge.value"
       class="wf-island wf-feedback"
       role="status"
     >
       <span v-if="workflow.syncError.value" class="wf-notice-err">{{ workflow.syncError.value }}</span>
       <span v-if="workflow.statusError.value && !drawerOpen" class="wf-notice-err">{{ workflow.statusError.value }}</span>
       <span v-if="submitError" class="wf-notice-err">{{ submitError }}</span>
+      <span v-if="retryFeedback" class="wf-notice-err">{{ retryFeedback }}</span>
       <span v-if="workflow.graphNotice.value">{{ workflow.graphNotice.value }}</span>
       <span v-if="submitWarnings" class="wf-notice-warn">{{ submitWarnings }}</span>
       <button
@@ -205,8 +221,26 @@ const nodeOptions = [
 if (!TRANSCRIPTION_LITE) nodeOptions.push({ kind: "convert", label: "格式转换" });
 
 const importInput = ref(null);
+const retryFileInput = ref(null);
 const menuOpen = ref(null);
 const drawerOpen = ref(false);
+const { bound, runAction, retrying, retryError } = props.workflow;
+const canPickRerun = computed(() => runAction.value === "retry_failed" && runtime.runActions.value?.rerun?.available);
+const runDisabled = computed(() => props.loadingSubmit || retrying.value || Boolean(bound.value && runtime.isActive.value));
+const runLabel = computed(() => {
+  if (bound.value && runtime.isActive.value) return "运行中...";
+  return ({
+    retry_failed: "从失败处重试", rerun: "从头重跑", select_file: "重新选择文件", run: "运行工作流",
+  })[runAction.value];
+});
+const runHint = computed(() => {
+  if (!bound.value) return "";
+  if (runAction.value === "retry_failed") return "复用已完成的上游产物，从失败步骤重新运行受影响的分支";
+  if (runAction.value === "rerun") return runtime.runActions.value?.retry_failed?.reason || "";
+  return runtime.runActions.value?.rerun?.reason || "";
+});
+const retryFeedback = computed(() => bound.value && (retryError.value ||
+  (runAction.value === "select_file" ? runHint.value : "")));
 
 const toggleMenu = (name) => {
   menuOpen.value = menuOpen.value === name ? null : name;
@@ -226,9 +260,19 @@ const addNode = (kind) => {
   props.workflow.addNode(kind);
 };
 
-const runWorkflow = async () => {
+const onRetryFileChange = (event) => {
+  if (event.target.files?.length) props.workflow.onChainFileChange(event);
+  event.target.value = "";
+};
+
+const runWorkflow = async (mode) => {
+  if (runDisabled.value) return;
   drawerOpen.value = false;
-  await props.submitTask();
+  menuOpen.value = null;
+  const action = mode === "rerun" ? mode : runAction.value;
+  if (action === "select_file") retryFileInput.value?.click();
+  else if (action === "run") await props.submitTask();
+  else await props.workflow.retryRun(action);
 };
 
 const { fitView, setViewport, viewport } = useVueFlow();
@@ -459,6 +503,27 @@ const runStatusText = computed(() => {
 .wf-run-btn:disabled {
   cursor: wait;
   opacity: 0.7;
+}
+
+.wf-run-group {
+  display: flex;
+}
+
+.wf-run-group.is-split .wf-run-main {
+  border-start-end-radius: 0;
+  border-end-end-radius: 0;
+}
+
+.wf-run-btn.wf-run-toggle {
+  border-start-start-radius: 0;
+  border-end-start-radius: 0;
+  border-inline-start: 1px solid color-mix(in srgb, currentColor 32%, transparent);
+  padding-inline: 7px;
+}
+
+.wf-menu-popover.wf-run-menu {
+  left: auto;
+  right: 0;
 }
 
 .wf-menu-popover {

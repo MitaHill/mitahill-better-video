@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 
 from app.src.Database import core as db
 from app.src.Notifications.events import send_event
+from app.src.Utils.media_items import task_run_directory
 
 from .batch_ops import process_demux_streams, process_export_frames
 from .packaging import zip_paths
@@ -14,7 +15,7 @@ from .transcode import render_single_video
 def process_conversion_task(task):
     task_id = task["task_id"]
     params = json.loads(task.get("task_params") or "{}")
-    run_dir = Path("/workspace/storage/output") / f"run_{task_id}"
+    run_dir = task_run_directory(Path("/workspace/storage/output"), task_id, params)
     run_dir.mkdir(parents=True, exist_ok=True)
 
     video_files = params.get("video_files") or []

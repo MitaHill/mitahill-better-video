@@ -18,6 +18,7 @@ from app.src.Utils.ffmpeg import (
     normalize_output_codec,
 )
 from app.src.Utils.preview_cache import set_preview_from_path, clear_task as clear_preview_cache
+from app.src.Utils.media_items import task_run_directory
 from app.src.Media.upscaler import build_model
 from app.src.Notifications.events import send_event
 from .preview import generate_previews
@@ -47,7 +48,7 @@ def process_enhancement_task(task):
         params = json.loads(task['task_params'])
         video_info = json.loads(task.get('video_info') or "{}")
         output_root = Path("/workspace/storage/output")
-        run_dir = output_root / f"run_{task_id}"
+        run_dir = task_run_directory(output_root, task_id, params)
         results_dir = run_dir / "results"
         results_dir.mkdir(parents=True, exist_ok=True)
         weights_dir = Path("/workspace/app/models/video")
@@ -235,6 +236,7 @@ def process_enhancement_task(task):
                         total_total_frames=total_frames,
                         segment_index=1,
                         segment_count=1,
+                        temp_root=run_dir if params.get("_workflow_attempt") else None,
                     )
 
         else:

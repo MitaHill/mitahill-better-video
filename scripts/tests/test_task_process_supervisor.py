@@ -51,9 +51,19 @@ class TaskProcessSupervisorTests(unittest.TestCase):
             loop._run_task_process("0001")
 
         update_status.assert_called_once_with(
-            "0001", "FAILED", progress=42, message="Task process exited unexpectedly (code 7)."
+            "0001", "FAILED", progress=42, message="Task process exited unexpectedly (code 7).",
+            expected_status="PROCESSING",
         )
         self.assertEqual(send_event.call_args.args[0]["status"], "FAILED")
+
+    def test_previous_process_exit_does_not_fail_pending_retry(self):
+        process = FakeProcess(returncode=7)
+        with patch.object(loop.subprocess, "Popen", return_value=process), patch.object(
+            loop.db, "get_task", return_value={"status": "PENDING"}
+        ), patch.object(loop.db, "update_task_status") as update_status:
+            loop._run_task_process("0001")
+
+        update_status.assert_not_called()
 
     def test_start_failure_marks_task_failed(self):
         task = {"status": "PROCESSING", "progress": 0, "task_category": "enhance"}

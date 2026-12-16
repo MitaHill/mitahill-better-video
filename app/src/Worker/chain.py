@@ -68,10 +68,11 @@ def _child_edges(task):
     return children or ([{"child_task_id": legacy_next, "branch": None}] if legacy_next else [])
 
 
-def _finish_waiting_step(task, status, message):
+def _finish_waiting_step(task, status, message, origin):
     task_id = task["task_id"]
     progress = 100 if status == "SKIPPED" else task.get("progress") or 0
-    if db.update_task_status(task_id, status, progress=progress, message=message, expected_status="WAITING"):
+    if db.update_task_status(task_id, status, progress=progress, message=message,
+                             expected_status="WAITING", chain_origin=origin):
         _emit(task_id, task.get("task_category"), status, progress, message, status.lower())
         return True
     return False
@@ -112,7 +113,7 @@ def _has_live_parent_edge(task_id):
     return False
 
 
-def _cascade(edges, status, reason):
+def _cascade(edges, status, reason, origin):
     seen = set()
     queue = deque(edges)
     while queue:
@@ -121,23 +122,23 @@ def _cascade(edges, status, reason):
             continue
         seen.add(child_id)
         child = db.get_task(child_id)
-        if not child:
+        if not child or child["status"] in {"PENDING", "PROCESSING", "PAUSED"}:
             continue
         if child["status"] == "WAITING":
             if _has_live_parent_edge(child_id):
                 continue
-            _finish_waiting_step(child, status, reason)
+            _finish_waiting_step(child, status, reason, origin)
         queue.extend(_child_edges(child))
 
 
-def _promote_child(task, child_id, raw_source):
+def _promote_child(task, child_id, raw_source, origin):
     child = db.get_task(child_id)
     if not child:
         logger.warning("Chain step %s points at missing task %s.", task["task_id"], child_id)
         return
     status = child.get("status")
     if status == "FAILED":
-        _advance_task(child)
+        _advance_task(child, origin)
         return
     if status != "WAITING":
         return
@@ -153,31 +154,33 @@ def _promote_child(task, child_id, raw_source):
             parent_info = json.loads(task.get("video_info") or "{}")
             if parent_info.get("detected_language") is not None:
                 video_info["detected_language"] = parent_info["detected_language"]
-            if db.release_waiting_chain_task(child_id, params, video_info):
+            if db.release_waiting_chain_task(child_id, params, video_info, chain_origin=origin):
                 logger.info("Chain step %s released with input %s", child_id, source)
             return
         except Exception as exc:
             err = f"链步骤推进失败：{exc}"
     logger.error("Chain step %s cannot start: %s", child_id, err)
-    if _finish_waiting_step(child, "FAILED", err):
-        _cascade(_child_edges(child), "FAILED", f"上游步骤失败：{err}")
+    if _finish_waiting_step(child, "FAILED", err, origin):
+        _cascade(_child_edges(child), "FAILED", f"上游步骤失败：{err}", origin)
 
 
-def _advance_task(task):
+def _advance_task(task, origin=None):
     status = task["status"]
     if status not in {"COMPLETED", "FAILED", "SKIPPED"}:
         return
+    # 同一批次原地重试后，旧步骤的结束事件不能覆盖新一轮的 WAITING 节点。
+    origin = origin or (task["task_id"], task.get("updated_at"))
     edges = _child_edges(task)
     if not edges:
         return
     if status == "SKIPPED":
-        _cascade(edges, "SKIPPED", task.get("message") or "上游步骤已跳过")
+        _cascade(edges, "SKIPPED", task.get("message") or "上游步骤已跳过", origin)
         return
 
     if status == "FAILED":
         if not any(edge["branch"] == "error" for edge in edges) or db.is_task_cancel_requested(task["task_id"]):
             step_no = int(task["chain_step"]) + 1
-            _cascade(edges, "FAILED", f"上游第 {step_no} 步失败，已跳过")
+            _cascade(edges, "FAILED", f"上游第 {step_no} 步失败，已跳过", origin)
             return
         branch = "error"
         source = get_single_input_path(json.loads(task.get("task_params") or "{}"))
@@ -192,10 +195,10 @@ def _advance_task(task):
         source = task.get("result_path")
         skip_reason = "未命中分支条件"
 
-    _cascade((edge for edge in edges if (edge["branch"] or None) != branch), "SKIPPED", skip_reason)
+    _cascade((edge for edge in edges if (edge["branch"] or None) != branch), "SKIPPED", skip_reason, origin)
     for edge in edges:
         if (edge["branch"] or None) == branch:
-            _promote_child(task, edge["child_task_id"], source)
+            _promote_child(task, edge["child_task_id"], source, origin)
 
 
 def advance_chain(task_id):

@@ -211,6 +211,10 @@ export const useWorkbenchStatus = ({ parseJsonSafe, openChain }) => {
     syncRooms();
   }, { flush: "sync" });
 
+  watch(runtime.batch, (batch) => {
+    if (batch && status.value?.batch_id === batch.batch_id) status.value = batch;
+  });
+
   const fetchStatus = async () => {
     statusError.value = "";
     const targetId = statusQuery.value;

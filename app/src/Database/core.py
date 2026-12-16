@@ -308,7 +308,7 @@ def list_batch_items(batch_id, connection=None):
     c.execute(
         """SELECT bi.batch_id, bi.task_id, bi.task_category, bi.item_label, bi.created_at, bi.node_id,
                   tq.status, tq.progress, tq.message, tq.result_path, tq.updated_at, tq.retry_count,
-                  tq.max_retries, tq.stage, tq.unit_done, tq.unit_total, tq.unit_label,
+                  tq.max_retries, tq.stage, tq.unit_done, tq.unit_total, tq.unit_label, tq.task_params,
                   CASE WHEN bi.task_category='condition' THEN tq.video_info END AS condition_info
            FROM task_batch_items bi
            LEFT JOIN task_queue tq ON tq.task_id = bi.task_id
@@ -344,7 +344,8 @@ def get_task_batch_id(task_id):
 
 
 def update_task_status(task_id, status, progress=None, message=None, *, expected_status=None,
-                       result_path=None, video_info=None, stage=None, unit_done=0, unit_total=0, unit_label=""):
+                       result_path=None, video_info=None, stage=None, unit_done=0, unit_total=0, unit_label="",
+                       chain_origin=None):
     logger.debug(f"Updating Task {task_id}: {status} ({progress}%) - {message}")
     conn = get_connection()
     c = conn.cursor()
@@ -386,6 +387,9 @@ def update_task_status(task_id, status, progress=None, message=None, *, expected
         if expected_status is not None:
             sql += " AND status = ?"
             params.append(expected_status)
+        if chain_origin is not None:
+            sql += " AND EXISTS (SELECT 1 FROM task_queue WHERE task_id = ? AND updated_at IS ?)"
+            params.extend(chain_origin)
         c.execute(sql, params)
         conn.commit()
         if expected_status is not None:
@@ -748,7 +752,7 @@ def get_chain_parent_edges(task_id):
         conn.close()
 
 
-def release_waiting_chain_task(task_id, task_params, video_info):
+def release_waiting_chain_task(task_id, task_params, video_info, *, chain_origin):
     conn = get_connection()
     try:
         with conn:
@@ -758,9 +762,10 @@ def release_waiting_chain_task(task_id, task_params, video_info):
                        message = '排队等待开始', updated_at = ?
                    WHERE task_id = ? AND status = 'WAITING'
                      AND NOT EXISTS (SELECT 1 FROM task_control
-                                     WHERE task_id = ? AND cancel_requested = 1)""",
+                                     WHERE task_id = ? AND cancel_requested = 1)
+                     AND EXISTS (SELECT 1 FROM task_queue WHERE task_id = ? AND updated_at IS ?)""",
                 (json.dumps(task_params, ensure_ascii=False), json.dumps(video_info, ensure_ascii=False),
-                 datetime.datetime.now(), task_id, task_id),
+                 datetime.datetime.now(), task_id, task_id, *chain_origin),
             )
             return cursor.rowcount > 0
     finally:

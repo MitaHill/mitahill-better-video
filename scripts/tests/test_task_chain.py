@@ -47,12 +47,12 @@ class FakeDb:
     def get_chain_parent_edges(self, task_id):
         return []
 
-    def release_waiting_chain_task(self, task_id, params, video_info):
+    def release_waiting_chain_task(self, task_id, params, video_info, *, chain_origin):
         self.params_writes[task_id] = params
         self.video_info_writes[task_id] = video_info
         return self.update_task_status(task_id, "PENDING", expected_status="WAITING")
 
-    def update_task_status(self, task_id, status, progress=None, message=None, *, expected_status=None):
+    def update_task_status(self, task_id, status, progress=None, message=None, *, expected_status=None, chain_origin=None):
         if expected_status is not None and self.tasks[task_id]["status"] != expected_status:
             return False
         self.status_writes.append((task_id, status, message))
@@ -574,6 +574,117 @@ class ChainDatabaseTests(unittest.TestCase):
         db.update_task_result(task_id, result)
         db.update_task_status(task_id, "COMPLETED", progress=100)
         return result
+
+    def test_retry_actions_track_files_and_active_tasks(self):
+        created = self._post_dag([("input", "a"), ("a", "b")]).json
+        a, b = created["task_ids"]
+        url = f"/api/chains/{created['chain_id']}"
+        client = create_app().test_client()
+        intermediate = self._complete_parent(a)
+        db.update_task_status(b, "FAILED")
+        actions = lambda: client.get(url + "/canvas").json["run_actions"]
+
+        self.assertTrue(actions()["retry_failed"]["available"])
+        self.assertEqual(actions()["retry_failed"]["reuse_node_ids"], ["a"])
+        self.assertEqual(actions()["retry_failed"]["retry_node_ids"], ["b"])
+        self.assertTrue(actions()["rerun"]["available"])
+        intermediate.unlink()
+        self.assertFalse(actions()["retry_failed"]["available"])
+        self.assertTrue(actions()["rerun"]["available"])
+        self.assertEqual(client.post(url + "/retry", json={"mode": "retry_failed"}).status_code, 409)
+        self.assertEqual(db.get_task(b)["status"], "FAILED")
+        Path(json.loads(db.get_task(a)["video_info"])["upload_path"]).unlink()
+        self.assertEqual(actions()["rerun"]["reason_code"], "missing_input")
+        self.assertEqual(client.post(url + "/retry", json={"mode": "rerun"}).status_code, 409)
+
+        for status in ("PENDING", "PROCESSING", "PAUSED"):
+            with self.subTest(status=status):
+                db.update_task_status(a, status)
+                self.assertEqual(actions()["retry_failed"]["reason_code"], "active")
+                self.assertFalse(actions()["rerun"]["available"])
+                self.assertEqual(client.post(url + "/retry", json={"mode": "rerun"}).status_code, 409)
+
+    def test_retry_failed_rebinds_input_and_resets_error_branch(self):
+        created = self._post_dag([("input", "a"), ("a", "b"), ("b", "c"), ("b", "d", "error")]).json
+        ids = created["node_task_map"]
+        app = create_app()
+        socketio = Mock()
+        app.extensions["socketio"] = socketio
+        client = app.test_client()
+        url = f"/api/chains/{created['chain_id']}"
+        result = self._complete_parent(ids["a"])
+        before = db.get_task(ids["a"])
+        db.update_task_status(ids["b"], "FAILED", 35, stage="process", unit_done=3, unit_total=9)
+        db.update_task_status(ids["c"], "SKIPPED", 100)
+        db.update_task_status(ids["d"], "COMPLETED", 100, result_path=self.root / "old.mp4")
+        db.upsert_task_progress(ids["d"], 100, 1)
+        db.upsert_segment(ids["d"], "old", 1, 1, 100, 100)
+        with closing(db.get_connection()) as conn, conn:
+            conn.execute("UPDATE task_queue SET retry_count=2 WHERE task_id=?", (ids["b"],))
+
+        before_canvas = client.get(url + "/canvas").json
+        action = before_canvas["run_actions"]["retry_failed"]
+        self.assertCountEqual(action["retry_node_ids"], ["b", "c", "d"])
+        with patch("app.src.Utils.media_items.ffprobe_info", return_value=dict(FAKE_PROBE)):
+            response = client.post(url + "/retry", json={"mode": "retry_failed", "run_id": created["run_id"]})
+        self.assertEqual(response.status_code, 200, response.json)
+        socketio.emit.assert_called_once_with("frame", response.json, to=created["chain_id"])
+        self.assertEqual(db.get_task(ids["a"]), before)
+        self.assertEqual(json.loads(db.get_task(ids["b"])["video_info"])["upload_path"], str(result))
+        self.assertEqual(json.loads(db.get_task(ids["b"])["task_params"])["video_files"][0]["upload_path"], str(result))
+        for key, status in (("b", "PENDING"), ("c", "WAITING"), ("d", "WAITING")):
+            task = db.get_task(ids[key])
+            self.assertEqual(task["status"], status)
+            self.assertEqual([task[field] for field in ("progress", "retry_count", "unit_done", "unit_total")],
+                             [0, 0, 0, 0])
+            self.assertIsNone(task["result_path"])
+        self.assertIsNone(db.get_task_progress(ids["d"]))
+        self.assertIsNone(db.get_segment_progress(ids["d"], "old"))
+        after_canvas = client.get(url + "/canvas").json
+        for key in ("run_id", "layout", "layout_revision", "submitted_graph"):
+            self.assertEqual(before_canvas[key], after_canvas[key])
+
+    def test_rerun_resets_all_roots_and_rejects_concurrent_request(self):
+        created = self._post_dag([("input", "a"), ("input", "b"), ("a", "c"), ("b", "c")],
+                                 {"c": "gate"}).json
+        ids = created["node_task_map"]
+        app = create_app()
+        client = app.test_client()
+        url = f"/api/chains/{created['chain_id']}"
+        self._complete_parent(ids["a"])
+        self._complete_parent(ids["b"])
+        db.update_task_status(ids["c"], "FAILED", 80)
+        self.assertEqual(client.get(url + "/canvas").json["run_actions"]["retry_failed"]["reason_code"], "ambiguous")
+        self.assertEqual(client.post(url + "/retry", json={"mode": "rerun", "run_id": "previous"}).status_code, 409)
+        self.assertEqual(client.post(url + "/retry", json={"mode": []}).status_code, 400)
+        self.assertEqual(client.post("/api/chains/9990/retry", json={"mode": "rerun"}).status_code, 404)
+
+        def retry(_):
+            return app.test_client().post(url + "/retry", json={"mode": "rerun"}).status_code
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            self.assertCountEqual(executor.map(retry, range(2)), [200, 409])
+        for key, status in (("a", "PENDING"), ("b", "PENDING"), ("c", "WAITING")):
+            task = db.get_task(ids[key])
+            self.assertEqual(task["status"], status)
+            self.assertEqual(task["progress"], 0)
+            self.assertIsNone(task["result_path"])
+
+    def test_stale_worker_completion_cannot_release_reset_child(self):
+        created = self._post_dag([("input", "a"), ("a", "b")]).json
+        a, b = created["task_ids"]
+        self._complete_parent(a)
+        old_parent = db.get_task(a)
+        db.update_task_status(b, "FAILED")
+        url = f"/api/chains/{created['chain_id']}/retry"
+        self.assertEqual(create_app().test_client().post(url, json={"mode": "rerun"}).status_code, 200)
+
+        with patch("app.src.Utils.media_items.ffprobe_info", return_value=dict(FAKE_PROBE)):
+            chain._advance_task(old_parent)
+            self.assertEqual(db.get_task(b)["status"], "WAITING")
+            self._complete_parent(a)
+            chain.advance_chain(a)
+        self.assertEqual(db.get_task(b)["status"], "PENDING")
 
     def test_dag_fans_out_from_input_and_processing_node(self):
         response = self._post_dag([("input", "a"), ("input", "b"), ("a", "c"), ("a", "d")])

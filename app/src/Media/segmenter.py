@@ -137,6 +137,7 @@ def process_video_with_model(
     total_total_frames=0,
     segment_index=0,
     segment_count=0,
+    temp_root=None,
 ):
     """
     Common logic to process a video file (or segment) using a provided upsampler model.
@@ -150,7 +151,7 @@ def process_video_with_model(
         os.replace(tmp_path, dst)
 
     # Create temp workspace inside the run directory
-    temp_dir = input_path.parent / f"tmp_{input_path.stem}"
+    temp_dir = (temp_root or input_path.parent) / f"tmp_{input_path.stem}"
     frames_in = temp_dir / "in"
     frames_out = temp_dir / "out"
     audio_path = temp_dir / "audio.m4a"

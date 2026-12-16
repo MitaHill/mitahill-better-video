@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 from app.src.Database import core as db
@@ -87,8 +88,10 @@ def find_result_file(task, output_root):
         if path.is_file():
             return path
 
-    import json
-
+    params = json.loads(task.get("task_params") or "{}")
+    if params.get("_workflow_attempt"):
+        # 重试生成的产物以已提交路径为准，避免回退到上一次执行的文件。
+        return None
     run_results = output_root / f"run_{task['task_id']}" / "results"
     if run_results.is_dir():
         zipped = sorted(path for path in run_results.glob("*.zip") if path.is_file())
@@ -98,7 +101,6 @@ def find_result_file(task, output_root):
         if files:
             return files[0]
 
-    params = json.loads(task.get("task_params", "{}"))
     filename = params.get("filename")
     if not filename:
         return None

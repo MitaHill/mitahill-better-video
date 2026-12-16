@@ -8,6 +8,7 @@ from app.src.Config import settings as config
 from app.src.Database import core as db
 from app.src.Database import gpu_metrics as db_gpu
 from app.src.Notifications.events import send_event
+from app.src.Utils.media_items import task_run_directory
 from app.src.Utils.preview_cache import get_preview as get_cached_preview
 from app.src.Worker.chain import advance_chain
 
@@ -147,20 +148,18 @@ def resume_task(task_id):
 
 @bp.get("/api/tasks/<task_id>/preview/<kind>")
 def get_preview(task_id, kind):
-    run_dir = OUTPUT_ROOT / f"run_{task_id}"
-    if kind == "original":
-        path = run_dir / "preview_original.jpg"
-    elif kind == "upscaled":
-        path = run_dir / "preview_upscaled.jpg"
-    else:
+    if kind not in {"original", "upscaled"}:
         return jsonify({"error": "invalid preview type"}), 400
     payload, _frame = get_cached_preview(task_id, kind)
     if payload:
         resp = send_file(io.BytesIO(payload), mimetype="image/jpeg")
-    elif path.exists():
-        resp = send_file(path, mimetype="image/jpeg")
     else:
-        return jsonify({"error": "preview not ready"}), 404
+        task = db.get_task(task_id) or {}
+        params = json.loads(task.get("task_params") or "{}")
+        path = task_run_directory(OUTPUT_ROOT, task_id, params) / f"preview_{kind}.jpg"
+        if not path.is_file():
+            return jsonify({"error": "preview not ready"}), 404
+        resp = send_file(path, mimetype="image/jpeg")
     resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
     resp.headers["Pragma"] = "no-cache"
     return resp
