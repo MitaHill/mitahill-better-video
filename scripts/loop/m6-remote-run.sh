@@ -6,6 +6,7 @@ REPO=kindmitaishere/mitahill-better-video-transcription-lite
 LOCAL_REPO=better-video
 LOCAL_IMAGE="${LOCAL_REPO}:latest"
 ROLLBACK_IMAGE="${LOCAL_REPO}:rollback"
+CONTAINER_NAME=better-video
 SERVICE=transcription-lite
 COMPOSE_FILE="${COMPOSE_FILE:-compose.yaml}"
 IMAGE_REF="${IMAGE_REF:-$REPO:${TAG:-latest}}"
@@ -24,7 +25,7 @@ compose() {
 }
 
 write_image() {
-  printf 'services:\n  %s:\n    image: %s\n' "$SERVICE" "$1" > "$OVERRIDE.tmp"
+  printf 'services:\n  %s:\n    container_name: %s\n    image: %s\n' "$SERVICE" "$CONTAINER_NAME" "$1" > "$OVERRIDE.tmp"
   mv "$OVERRIDE.tmp" "$OVERRIDE"
 }
 

@@ -1,5 +1,6 @@
 services:
   transcription-lite:
+    container_name: better-video
     image: kindmitaishere/mitahill-better-video-transcription-lite:${BETTERVIDEO_IMAGE_TAG:-latest}
     platform: linux/arm64
     pull_policy: always
