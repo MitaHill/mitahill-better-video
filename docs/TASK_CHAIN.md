@@ -4,9 +4,9 @@
 
 ## 画布与 API
 
-画布提交 `multipart/form-data` 到 `POST /api/chains`，包含一个 `file` 和一个 JSON 编码的 `graph` 字段。处理节点最多八个。每个处理节点只有一路输入，可以把产物交给多个后继节点。图必须无环，并且每个处理节点都要能从输入媒体到达。转录节点和会产生多个文件的转换节点只能作为分支末步。NanoPi M6 版仅支持增强和转录，每个转录节点都要通过模型、引擎和翻译提供器校验。
+画布支持添加多个「输入媒体」与「输出产物」节点（至少各保留一个）。单输入时向 `POST /api/chains` 提交 `file` 与 JSON 编码的 `graph`（输入 ID 写为 `input`）；多输入时以 `files` + `file_node_ids` 配对上传，并在 `graph.inputs` 中声明各输入节点 ID。处理节点最多八个。除「人工确认（`gate`）」与「输出产物（`output`）」外，每个处理节点只有一路输入，可以把产物交给多个后继节点。图必须无环，并且每个处理节点都要能从输入媒体到达。转录节点和会产生多个文件的转换节点只能作为分支末步（可通过 `error` 失败兜底端口外接备选处理节点）。NanoPi M6 版仅支持增强和转录，每个转录节点都要通过模型、引擎和翻译提供器校验。
 
-画布上的「输出产物」节点可以汇总多个上游产物名称。提交时只发送处理节点及其入边，输入媒体的 ID 固定写为 `input`。画布导入和导出的 JSON 保留节点位置和展示用连线。
+画布上的每个「输出产物」节点独立汇总并下载对应连线上游的产物。画布导入和导出的 JSON 保留节点位置、多输入元数据（`inputMetas`）和展示用连线。
 
 原有客户端可继续提交 `steps`，上限为五步，响应保持 `chain_id` 和 `task_ids`。使用 `graph` 时额外返回 `node_task_map`。请求和响应示例见 [API 文档](API.md#post-apichains)。
 
@@ -23,11 +23,16 @@
 
 | 操作 | 入口 |
 | --- | --- |
+| 查询画布状态与可重试动作 | `GET /api/chains/<chain_id>/canvas` |
+| 原地重试失败工作流 | `POST /api/chains/<chain_id>/retry`（`retry_failed` / `rerun`） |
+| 下载指定输出节点产物 | `GET /api/chains/<chain_id>/outputs/<node_id>/result` |
 | 查询状态与子任务 | `GET /api/batches/<chain_id>` |
 | 订阅进度 | Socket.IO `join`，传入 `chain_id` |
 | 下载整个批次 | `GET /api/batches/<chain_id>/result`，要求批次全部完成 |
 | 下载成功分支的单项结果 | `GET /api/tasks/<task_id>/result` |
 | 管理员取消批次 | `POST /api/admin/batches/<chain_id>/cancel` |
+
+当工作流存在失败节点且已无活跃子任务（`PENDING`/`PROCESSING`/`PAUSED`）时，画布右上角按钮按服务端返回的 `run_actions` 自动切换为 **「从失败处重试」**（复用已完成上游产物、仅原地重置失败及受影响下游）与下拉 **「从头重跑」**。重试通过 `_workflow_attempt` 隔离产物目录，并校验运行代际与任务状态，避免旧进程或旧事件覆盖新重试。
 
 管理员取消单个活动任务时，所有可达的 `WAITING` 和 `PENDING` 后继会一起取消。取消整个批次时，各个根和其余活动任务都会被取消。
 

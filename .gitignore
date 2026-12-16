@@ -153,5 +153,8 @@ app/frontend/dist/
 app/WebUI/node_modules/
 app/WebUI/dist/
 
+# OS
+.DS_Store
+
 # 远程实例连接凭据，只存本机，禁止上传
 scripts/loop/remote_key.json

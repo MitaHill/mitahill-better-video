@@ -72,13 +72,14 @@ docker compose exec transcription-lite python -m app.src.Services.rknn_probe
 
 ## 构建与自动交付
 
-- **CI 工作流**：`.github/workflows/build-transcription-lite.yml` 在 `nanopi-m6` 分支运行，使用原生 ARM64 Runner（`ubuntu-24.04-arm`）编译 `whisper.cpp` + `ggml-rocket` + `rknpu-submit`、运行前后端测试与容器启动校验，通过后推送 `kindmitaishere/mitahill-better-video-transcription-lite`（`sha-<提交 SHA>` 与 `latest`）。
+- **CI 工作流**：`.github/workflows/build-transcription-lite.yml` 在 `nanopi-m6` 分支运行，使用原生 ARM64 Runner（`ubuntu-24.04-arm`）编译 `whisper.cpp` + `ggml-rocket` + `rknpu-submit`（运行阶段包含 `libgomp1`）、执行原生二进制动态库校验（`ldd` 与 `whisper-cli --help` / `ffmpeg` / `ffprobe`）、前后端测试与容器启动校验，通过后推送 `kindmitaishere/mitahill-better-video-transcription-lite`（`sha-<提交 SHA>` 与 `latest`）。
+- **本地镜像与容器命名**：部署脚本在 M6 本地统一将运行镜像打标为 `better-video:latest`，容器名固定为 `better-video`；健康检查通过后自动清理远程拉取标签、临时回滚标签及旧镜像，确保 M6 仅保留一个 `better-video:latest` 镜像。
 - **一键交付**：
 
   ```bash
   bash scripts/loop/m6-loop.sh ship "提交信息"
   ```
 
-  自动完成提交、推送 `nanopi-m6`、等待 CI 通过、通过 `ssh workbox` 拉取 `sha-<提交 SHA>` 镜像更新容器、健康检查并清理未使用的旧镜像（回滚直接使用 Git）。
+  自动完成提交、推送 `nanopi-m6`、等待 CI 通过、在 M6 无活动任务时通过 `ssh workbox` 拉取 `sha-<提交 SHA>` 镜像并切换为 `better-video:latest`（容器 `better-video`）、执行健康检查并清理旧镜像（失败自动回滚）。
 
   常用子命令：`check`（检查环境与 SSH）、`sync`（拉取分支）、`deploy`（仅重部署镜像）。

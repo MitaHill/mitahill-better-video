@@ -47,10 +47,10 @@
 
 ## POST /api/chains
 
-**Content-Type**：`multipart/form-data`。提交一个 `file`，并选择 `steps` 或 `graph`。同时提交时以 `graph` 为准。
+**Content-Type**：`multipart/form-data`。单输入时提交一个 `file`，多输入时提交配对的多个 `files` 与 `file_node_ids`；执行定义选择 `steps` 或 `graph`（多输入必须使用 `graph`，同时提交时以 `graph` 为准）。
 
 - `steps` 是原有 JSON 数组，每项为 `{"category": "enhance|convert|transcribe", "params": {...}}`。最多五步，后续输入使用上一步的结果。
-- `graph` 是 JSON 对象，最多八个处理节点。每个节点的 `id` 必须唯一，`input` 是上传文件的保留 ID。每个处理节点恰好有一条入边，允许多个节点使用同一个上游输入。
+- `graph` 是 JSON 对象，最多八个处理节点。单输入时 `input` 是上传文件的保留 ID；多输入时通过 `graph.inputs` 声明输入节点 ID 列表，并与 `file_node_ids` 一一对应。除 `gate` 门控节点外每个处理节点恰好有一条入边，允许多个节点使用同一个上游输入。
 
 `graph` 示例：
 
@@ -76,6 +76,25 @@
 ```
 
 通过批次接口查询和下载，整条取消使用 `POST /api/admin/batches/<chain_id>/cancel`。
+
+## GET /api/chains/<chain_id>/canvas
+
+返回工作流画布快照、布局、各输出节点状态（`output_nodes`）以及当前可用的原地重试动作（`run_actions`，包含 `retry_failed` 与 `rerun` 的可用性及原因）。
+
+## POST /api/chains/<chain_id>/retry
+
+原地重试已失败的工作流（要求整条链当前无 `PENDING` / `PROCESSING` / `PAUSED` 活跃任务）。
+
+**Content-Type**：`application/json`，请求体：
+
+```json
+{ "mode": "retry_failed", "run_id": "<可选，校验运行标识一致>" }
+```
+
+- `mode=retry_failed`：复用已完成上游产物，仅重置失败入口节点为 `PENDING`、受影响下游为 `WAITING`。
+- `mode=rerun`：重置所有根节点为 `PENDING`、非根节点为 `WAITING`。
+
+成功返回 **200** 及更新后的批次状态；存在活跃任务、文件缺失或 `run_id` 冲突时返回 **409**。
 
 ## GET /api/tasks/<task_id>
 
